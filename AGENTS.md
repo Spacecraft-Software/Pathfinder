@@ -375,8 +375,9 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
   adds nothing, and only `-Zsanitizer` needs a nightly. `env -u CFLAGS` keeps
   the host's `-flto=auto` out of libFuzzer's C++ build.
 - `engine` skips filters that can run without end or end the process
-  (`def`, `repeat`, `while`, `until`, `recurse(`, `halt`, `debug`, `stderr`,
-  numbers of four digits or with an exponent) and caps inputs and outputs;
+  (`def`, `repeat`, `while`, `until`, `recurse(`, `infinite`, `halt`,
+  `debug`, `stderr`, numbers of four digits or with an exponent) and caps
+  inputs and outputs;
   what remains unbounded is cut off by `-timeout`/`-rss_limit_mb`, so a
   timeout or OOM there is a finding only if real jq is faster on it: run
   the artifact through both. M24's 24 h run found `range("")` counting for
@@ -393,11 +394,13 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
   a differential case or an engine crate test in the engine.
 - A job can hang after its timeout fires (`-s none`, M24: `ALARM: working
   on the last Unit`, then no CPU for five hours), and `-fork`'s parent waits
-  on it. In a long run, check that each target's log still grows; killing
-  the stuck job lets the parent go on. Not before its first `#` stats
-  line: with `-fork`, loading a corpus of 30 000 inputs logs nothing for
-  over 20 minutes, and a watchdog that kills it then restarts the load
-  for ever (M24).
+  on it. It happens while the corpus loads too (M24: a job deadlocked two
+  minutes into its merge and logged nothing for 30 h). Watch each job's
+  CPU time, not its log: a job at work is never idle for five minutes,
+  and loading a corpus of 30 000 inputs logs nothing for over 20 minutes
+  (a watchdog on log growth that kills it then restarts the load for
+  ever). Killing the stuck job lets the parent go on; a killed merge job
+  resumes after the input it was on.
 - `fuzz/seeds/` is committed (jq's suite for `syntax`/`engine`); `corpus/`,
   `artifacts/` and `target/` are not.
 
