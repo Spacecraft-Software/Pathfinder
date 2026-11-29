@@ -208,11 +208,9 @@ yields!(ceili_floor, "-1.4 | ceil ", -1);
 
 yields!(round_nan, "nan | round | isnan", true);
 yields!(round_inf, "infinite | round | isinfinite", true);
-yields!(
-    round_large,
-    "2e22 | round | tostring",
-    "20000000000000000000000"
-);
+// Pathfinder (T-078): `round` answers a double, as jq's C function
+// (measured on jq 1.8.1).
+yields!(round_large, "2e22 | round | tostring", "2e+22");
 
 yields!(
     sort_break_out,

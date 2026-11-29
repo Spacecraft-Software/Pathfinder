@@ -407,6 +407,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pathfinder-libm"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "pathfinder-regex"
 version = "0.1.0"
 
@@ -418,10 +425,10 @@ dependencies = [
  "base64",
  "bstr",
  "jiff",
- "libm",
  "log",
  "pathfinder-core",
  "pathfinder-json",
+ "pathfinder-libm",
  "pathfinder-regex",
  "serde_json",
  "urlencoding",

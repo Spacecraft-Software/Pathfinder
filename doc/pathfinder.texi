@@ -210,8 +210,7 @@ measured, in @file{doc/DIVERGENCES.md} in the source tree. In short:
 
 @table @asis
 @item Refused outright
-@option{--stream}, the module-introspection builtins, @code{lgamma_r}, and
-Oniguruma's subexpression calls, absent operator and callouts. Each gets a
+@option{--stream}, the module-introspection builtins, and Oniguruma's subexpression calls, absent operator and callouts. Each gets a
 diagnostic naming the construct.
 
 @item Paths and updates

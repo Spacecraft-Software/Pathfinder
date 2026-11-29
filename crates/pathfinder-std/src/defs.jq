@@ -23,21 +23,7 @@ def isnormal:   _isnumber and ((. == 0 or isnan or isinfinite) | not);
 
 # Math
 def abs: if . < 0 then - . end;
-def logb:
-    if . == 0.0 then -infinite
-  elif isinfinite then infinite
-  elif isnan then .
-  else _ilogb | . + 0.0 end;
-def significand:
-    if isinfinite or isnan then .
-  elif . == 0.0 then 0.0
-  else scalbln(.; _ilogb | -1 * .) end;
 def _pow10:            pow(10.0; .);
-def drem($l; r):      remainder($l; r) | if . == 0 then copysign(.; $l) end;
-def nexttoward(x; y): nextafter(x; y);
-# Pathfinder: C's `scalb`, NaN for an exponent that is no integer, as in jq.
-def scalb(x; e):      e as $e | x as $x | if $e == ($e | trunc) or ($e | isinfinite) then $x * pow(2.0; $e) else nan end;
-def gamma: tgamma;
 
 # Type
 def type:

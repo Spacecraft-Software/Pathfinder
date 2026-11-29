@@ -30,8 +30,10 @@ yields!(
 );
 yields!(
     drem_range,
+    // Pathfinder (T-080): `drem` is jq's C builtin, its last argument the
+    // outer loop (measured on jq 1.8.1).
     "[drem(3.5, -4; 6, 1.75, 2)]",
-    [-2.5, 0.0, -0.5, 2.0, -0.5, -0.0]
+    [-2.5, 2.0, 0.0, -0.5, -0.5, -0.0]
 );
 
 #[test]

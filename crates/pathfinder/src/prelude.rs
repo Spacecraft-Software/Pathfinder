@@ -90,9 +90,6 @@ pub fn inexpressible(name: &str) -> Option<&'static str> {
         "modulemeta" | "get_search_list" | "get_jq_origin" | "get_prog_origin" => {
             Some("Pathfinder's module system exposes no introspection surface")
         }
-        "lgamma_r" => {
-            Some("Pathfinder provides no lgamma_r; use `lgamma` if an approximation will do")
-        }
         _ => None,
     }
 }

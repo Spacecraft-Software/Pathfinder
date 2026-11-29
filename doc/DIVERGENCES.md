@@ -30,7 +30,6 @@ rather than answering differently.
   semantically equivalent; it reads the whole input first.
 - **`modulemeta`, `get_search_list`, `get_jq_origin`, `get_prog_origin`.** The
   module system exposes no introspection.
-- **`lgamma_r`.**
 - **Oniguruma's subexpression calls (`\g<n>`, `(?&name)`, `(?R)`), absent
   operator (`(?~…)`) and callouts (`(*FAIL)`, `(?{…})`)**, which jq's
   Oniguruma accepts: `pathfinder-regex` refuses them at compile time with
