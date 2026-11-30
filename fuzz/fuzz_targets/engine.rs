@@ -49,12 +49,15 @@ const MAX_OUTPUTS: usize = 256;
 /// - `repeat`, `while`, `until`, `recurse(`: unbounded on any input.
 ///   (`recurse` without arguments and `..` stay: they are bounded by the
 ///   input.)
+/// - `infinite`: a number past the literal cap below, so `range(infinite)`
+///   and `combinations(infinite)` run without end, in jq too. Their
+///   timeouts filled M24's corpus, and one deadlocked a job loading it.
 /// - `halt`: `halt` and `halt_error` end the process (`unwrap_valr`'s
 ///   `process::exit`); libFuzzer would report every one as a crash.
 /// - `debug`, `stderr`: write to stderr on every run, burying libFuzzer's
 ///   own log.
 const REJECTED: &[&str] = &[
-    "def", "repeat", "while", "until", "recurse(", "halt", "debug", "stderr",
+    "def", "repeat", "while", "until", "recurse(", "infinite", "halt", "debug", "stderr",
 ];
 
 /// Whether `filter` may run without end or end the process; see [`REJECTED`].
