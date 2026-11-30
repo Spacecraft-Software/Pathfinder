@@ -70,6 +70,22 @@ rather than answering differently.
   still prints as jq prints it, and arithmetic (`1e-400 + 0 == 0`) agrees
   (TODO T-060).
 
+## Mathematics
+
+The math builtins are glibc 2.39's libm in Rust (P-082), measured with
+`tools/math-diff.py`: 0 of 200 000 random calls per builtin differ from
+jq 1.8.1, on a processor with FMA and AVX2 and with them masked
+(`GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2,-FMA`). jq's last digit depends on
+the processor, as glibc picks an FMA build of `exp`, `log`, `pow`, `sin`
+and their kin where it can; Pathfinder makes the same choice, so the two
+agree on the machine both run on. Two kinds of machine are not covered:
+
+- **AMD processors with FMA4 and no AVX2** (Bulldozer). glibc runs a third
+  build there; Pathfinder answers as glibc's SSE2 build.
+- **Other architectures.** jq's x86-64 binary is the baseline; elsewhere
+  Pathfinder answers as that binary does without FMA, where a jq built
+  for that architecture may differ in the last bit.
+
 ## Input and output
 
 - **stdout and stderr in one file.** jq writes its outputs in blocks, the

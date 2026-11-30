@@ -41,9 +41,10 @@ fn special<const FMA: bool>(tmp: f64, mut sbits: u64, ki: u64) -> f64 {
     }
     sbits = sbits.wrapping_add(1022 << 52);
     let scale = of_u64(sbits);
-    let mut y = mla::<FMA>(scale, tmp, scale);
+    // `scale * tmp` is shared with the block below, so it is not fused.
+    let mut y = scale + scale * tmp;
     if y < 1.0 {
-        let mut lo = mla::<FMA>(scale, tmp, scale - y);
+        let mut lo = scale - y + scale * tmp;
         let hi = 1.0 + y;
         lo = 1.0 - hi + y + lo;
         y = (hi + lo) - 1.0;
@@ -235,3 +236,5 @@ pub fn exp10(x: f64) -> f64 {
     let s = of_u64(sbits);
     s * y + s
 }
+
+// Rust guideline compliant 2026-05-18

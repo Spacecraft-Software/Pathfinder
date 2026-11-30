@@ -107,3 +107,5 @@ mod tests {
         assert!(hf("-0x0p0").is_sign_negative());
     }
 }
+
+// Rust guideline compliant 2026-05-18

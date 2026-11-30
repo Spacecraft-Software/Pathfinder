@@ -105,6 +105,28 @@ keeps its LGPL-2.1-or-later licence and the Free Software Foundation's
 copyright notice (Standard §4.2); jq's own helpers in the file stay MIT, and
 Pathfinder's text is offered under GPL-3.0-or-later or MIT.
 
+jq's math builtins call glibc's libm in the same way, so `crates/pathfinder-libm`
+transcribes that release's `sysdeps/ieee754/dbl-64` (and, where x86-64's
+glibc takes them from elsewhere, `ldbl-96` and the x86-64 multiarch
+builds): Arm's `exp`, `log` and `pow` contributed to glibc, IBM's Accurate
+Mathematical Library (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+`atan2`), glibc's own `tgamma`, `lgamma` below -2, `cbrt` and `hypot`, and
+the tables `tools/glibc-libm-tables.py` writes from glibc's sources. That
+text keeps its LGPL-2.1-or-later licence and the Free Software Foundation's
+notice.
+
+## fdlibm — Sun Microsystems
+
+SunPro notice: "Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this software is freely
+granted, provided that this notice is preserved."
+
+Most of glibc's double functions are Sun's fdlibm (1993) as glibc keeps
+them: `expm1`, `log1p`, `log10`, the hyperbolic functions and their
+inverses, `erf`, `erfc`, the Bessel functions, `lgamma` and the exact
+helpers. `crates/pathfinder-libm` keeps Sun's notice on each file that
+transcribes them and on the generated tables, and `LICENSES/SunPro.txt`.
+
 ---
 
 *--- Forged in Spacecraft Software ---*

@@ -24,6 +24,11 @@ pub const fn with_hi(x: f64, hi: i32) -> f64 {
     words(hi, lo(x))
 }
 
+/// `SET_LOW_WORD`.
+pub const fn with_lo(x: f64, lo: u32) -> f64 {
+    words(hi(x), lo)
+}
+
 /// `EXTRACT_WORDS64`, signed as `int64_t`.
 pub const fn i64_of(x: f64) -> i64 {
     x.to_bits() as i64
@@ -55,3 +60,5 @@ pub const fn top12(x: f64) -> u32 {
 pub fn mla<const FMA: bool>(a: f64, b: f64, c: f64) -> f64 {
     if FMA { a.mul_add(b, c) } else { a * b + c }
 }
+
+// Rust guideline compliant 2026-05-18

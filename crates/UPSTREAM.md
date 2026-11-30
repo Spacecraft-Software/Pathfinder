@@ -236,7 +236,7 @@ that only a non-jq format needed was removed in T-004 and is listed as such.
 | `jiff` | 0.2.35 | std, `time` | The system time zone's rules for `localtime`, `mktime` and `strflocaltime` (M23: the builtins themselves are glibc's, `ctime.rs`) | Kept |
 | `regex-bites` | 0.1.6 | std, `regex` | `test`, `match`, `capture`, `sub`, … | Replaced in M22 (T-042) by `crates/pathfinder-regex`, Pathfinder's port of the Oniguruma 6.9.10 jq 1.8.1 matches with; it has no dependencies |
 | `log` | 0.4.29 | std, `log` | Routes `debug` and `stderr` messages to the CLI's logger | Kept; revisit when M19 writes them in-process |
-| `libm` | 0.2.16 | std, `math` | The C math library functions jq exposes (`ilogb`, `scalbln`, `frexp`, …) | Kept |
+| `libm` | 0.2.16 | std, `math` | The C math library functions jq exposes (`ilogb`, `scalbln`, `frexp`, …) | Replaced in P-082 (T-081) by `crates/pathfinder-libm`, Pathfinder's port of glibc 2.39's libm; it has no dependencies |
 | `aho-corasick` | 1.1.5 | std (`format`), fmts (`tabular`) | Escaping for `@sh`, `@html` and the other `@format`s; `@csv`/`@tsv` writing in fmts | Kept |
 | `base64` | 0.22.1 | std (`format`), fmts (`yaml`) | `@base64`, `@base64d`; YAML binary values | Kept for std; the fmts use was removed in T-004 |
 | `urlencoding` | 2.1.3 | std (`format`) | `@uri` | Kept |
@@ -612,6 +612,32 @@ true of the crates. `crates/pathfinder-jaq` is a library only; its
 `mimalloc` feature and dependency went with the binary.
 
 
+## P-082: jq's math builtins, as glibc computes them
+
+The 24 h fuzz run on M24's engine found `-12 | gamma` was `null` (jq:
+`1.7976931348623157e+308`): jaq defined `gamma` as `tgamma`, where glibc's
+`gamma` is `lgamma`. A sweep of every math builtin with
+`tools/math-diff.py` then found the `libm` crate (musl's code) differing
+from glibc in the last bit in about 30 functions, and jaq's glue differing
+from jq's C glue. Both are replaced:
+
+- **`crates/pathfinder-libm`** is glibc 2.39's libm in Rust, including its
+  x86-64 FMA builds and the ldbl-96 products `tgamma` and `lgamma` use
+  (AGENTS.md, "The math builtins are glibc's libm").
+- **`pathfinder-std/src/lib.rs`**: `floor`, `ceil` and `round` answer a
+  double (jaq made an integer, so `-0.4 | ceil` was `0` and `-1e70 | ceil`
+  71 digits); `nearbyint` is glibc's, not `round`; `gamma`, `logb`,
+  `significand`, `drem`, `nexttoward`, `scalb` and `lgamma_r` are native
+  C builtins, and their definitions in `defs.jq` (and `_ilogb`) are gone;
+  `scalbln` takes its exponent as C converts a double to `long`
+  (`try_as_c_long`).
+- **`pathfinder-json/src/num.rs`**: a double whose two shortest spellings
+  are equally near prints with the even last digit, as `dtoa` does
+  (`shortest_even`); Rust's shortest digits took the upper one.
+
+Measured: 0 of 200 000 random calls per builtin differ from jq 1.8.1, with
+and without FMA (`--no-fma`).
+
 The text taken from jaq keeps jaq's MIT licence and its copyright notice
 (Standard §4.2). Pathfinder's changes to it, the patch set in
 `packaging/jaq/` (until M24) and the files Pathfinder added among the imported ones (for
@@ -627,6 +653,12 @@ Oniguruma's data, under Oniguruma's `BSD-2-Clause` and K.Kosako's notice;
 the files that transcribe Oniguruma's code are
 `BSD-2-Clause AND (GPL-3.0-or-later OR MIT)`, keeping that notice; the
 rest are Pathfinder's, `GPL-3.0-or-later OR MIT`.
+
+`crates/pathfinder-libm` carries its licences inline: what it transcribes
+from glibc is `LGPL-2.1-or-later` under the Free Software Foundation's
+notice, fdlibm's functions and constants keep Sun's notice (`SunPro`), and
+Pathfinder's own text is `GPL-3.0-or-later OR MIT`; the crate's `license`
+field is `LGPL-2.1-or-later AND SunPro AND (GPL-3.0-or-later OR MIT)`.
 
 `pathfinder-std/src/ctime.rs` transcribes glibc 2.39's time functions and
 keeps their `LGPL-2.1-or-later` and the Free Software Foundation's notice;

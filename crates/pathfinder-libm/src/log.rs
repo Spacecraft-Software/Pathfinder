@@ -47,7 +47,8 @@ pub fn log<const FMA: bool>(x: f64) -> f64 {
         let r3 = r * r2;
         let inner = mla::<FMA>(r3, b[10], mla::<FMA>(r2, b[9], mla::<FMA>(r, b[8], b[7])));
         let mid = mla::<FMA>(r3, inner, mla::<FMA>(r2, b[6], mla::<FMA>(r, b[5], b[4])));
-        let mut y = r3 * mla::<FMA>(r3, mid, mla::<FMA>(r2, b[3], mla::<FMA>(r, b[2], b[1])));
+        // `y = r3 * (…)` has one use, `y += lo`: fused into it below.
+        let p = mla::<FMA>(r3, mid, mla::<FMA>(r2, b[3], mla::<FMA>(r, b[2], b[1])));
         // `w = r * 0x1p27` and `rhi * rhi * B[0]` are exact, so fusing
         // them changes nothing; `B[0] * rlo * (rhi + r)` is fused into
         // `lo +=`.
@@ -58,9 +59,8 @@ pub fn log<const FMA: bool>(x: f64) -> f64 {
         let hi = r + w;
         let mut lo = r - hi + w;
         lo = mla::<FMA>(b[0] * rlo, rhi + r, lo);
-        y += lo;
-        y += hi;
-        return y;
+        let y = mla::<FMA>(r3, p, lo);
+        return y + hi;
     }
     if top.wrapping_sub(0x0010) >= 0x7ff0 - 0x0010 {
         if ix.wrapping_mul(2) == 0 {
@@ -177,3 +177,5 @@ pub fn log2<const FMA: bool>(x: f64) -> f64 {
     );
     mla::<FMA>(r2, p, lo) + hi
 }
+
+// Rust guideline compliant 2026-05-18

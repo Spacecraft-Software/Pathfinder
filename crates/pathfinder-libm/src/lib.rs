@@ -48,15 +48,28 @@
               `x - x`, literals, names and function lengths are the code's own"
 )]
 
+mod asin;
+mod atan;
+mod bessel;
 mod bits;
 mod cpu;
+mod erf;
 mod exact;
 mod exp;
 mod expm1;
+mod f80;
+mod gamma;
 mod hex;
+mod hyper;
 mod log;
 mod pow;
+mod sin;
 mod tables;
+mod tan;
+
+pub use bessel::{j0, j1, jn, y0, y1, yn};
+pub use erf::{erf, erfc};
+pub use hyper::{acosh, asinh, atanh, cbrt, cosh, hypot, log10, sinh, tanh};
 
 pub use exact::{
     drem, fdim, fmax, fmin, frexp, ilogb, ldexp, logb, modf, nextafter, remainder, scalb, scalbln,
@@ -124,24 +137,6 @@ pub fn nearbyint(x: f64) -> f64 {
     x.round_ties_even()
 }
 
-// Pathfinder (T-081): the functions below still answer as the `libm`
-// crate until their glibc code is in.
-macro_rules! pending {
-    ($($f: ident),*) => {
-        $(
-            #[doc = concat!("`", stringify!($f), "`.")]
-            pub fn $f(x: f64) -> f64 {
-                libm::$f(x)
-            }
-        )*
-    };
-}
-
-pending!(
-    acos, acosh, asin, asinh, atan, atanh, cbrt, cos, cosh, erf, erfc, j0, j1, lgamma, log10, sin,
-    sinh, tan, tanh, tgamma, y0, y1
-);
-
 /// Runs glibc's FMA build of a function where glibc would ([`cpu::fma`]).
 macro_rules! dispatch {
     ($m: ident :: $f: ident, $($x: expr),*) => {
@@ -174,6 +169,26 @@ pub fn log1p(x: f64) -> f64 {
     dispatch!(expm1::log1p, x)
 }
 
+/// `sin`.
+pub fn sin(x: f64) -> f64 {
+    dispatch!(sin::sin, x)
+}
+
+/// `cos`.
+pub fn cos(x: f64) -> f64 {
+    dispatch!(sin::cos, x)
+}
+
+/// `sincos`: glibc's own, which `j0` and the other Bessel functions call.
+pub fn sincos(x: f64) -> (f64, f64) {
+    dispatch!(sin::sincos, x)
+}
+
+/// `tan`.
+pub fn tan(x: f64) -> f64 {
+    dispatch!(tan::tan, x)
+}
+
 /// `log`.
 pub fn log(x: f64) -> f64 {
     dispatch!(log::log, x)
@@ -189,19 +204,31 @@ pub fn gamma(x: f64) -> f64 {
     lgamma(x)
 }
 
-/// `lgamma_r`: `lgamma` and the sign of the gamma function.
-pub fn lgamma_r(x: f64) -> (f64, i32) {
-    libm::lgamma_r(x)
+pub use gamma::{lgamma_r, tgamma};
+
+/// `lgamma`.
+pub fn lgamma(x: f64) -> f64 {
+    lgamma_r(x).0
+}
+
+/// `asin`.
+pub fn asin(x: f64) -> f64 {
+    dispatch!(asin::asin, x)
+}
+
+/// `acos`.
+pub fn acos(x: f64) -> f64 {
+    dispatch!(asin::acos, x)
+}
+
+/// `atan`.
+pub fn atan(x: f64) -> f64 {
+    dispatch!(atan::atan, x)
 }
 
 /// `atan2`.
 pub fn atan2(y: f64, x: f64) -> f64 {
-    libm::atan2(y, x)
-}
-
-/// `hypot`.
-pub fn hypot(x: f64, y: f64) -> f64 {
-    libm::hypot(x, y)
+    dispatch!(atan::atan2, y, x)
 }
 
 /// `pow`.
@@ -209,12 +236,4 @@ pub fn pow(x: f64, y: f64) -> f64 {
     dispatch!(pow::pow, x, y)
 }
 
-/// `jn`.
-pub fn jn(n: i32, x: f64) -> f64 {
-    libm::jn(n, x)
-}
-
-/// `yn`.
-pub fn yn(n: i32, x: f64) -> f64 {
-    libm::yn(n, x)
-}
+// Rust guideline compliant 2026-05-18

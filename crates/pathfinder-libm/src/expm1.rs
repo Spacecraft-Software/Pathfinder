@@ -233,3 +233,5 @@ pub fn log1p<const FMA: bool>(x: f64) -> f64 {
     let inner = hfsq - (t + mla::<FMA>(kd, LN2_LO, c));
     mla::<FMA>(kd, LN2_HI, -(inner - f))
 }
+
+// Rust guideline compliant 2026-05-18

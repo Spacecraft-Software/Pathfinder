@@ -1141,7 +1141,7 @@ static NATIVE_CASES: &[Case] = &[
         "null",
         &[
             "-nc",
-            "[-12 | gamma, lgamma, lgamma_r, tgamma], \
+            "[(-12, -0.5, 41.5, -27.3, 5.087198115472447) | gamma, lgamma, lgamma_r, tgamma], \
              [(-0.4, -1e70, 2.5, -342.5, 0.5) | floor, ceil, round, trunc, rint, nearbyint]",
         ],
     ),

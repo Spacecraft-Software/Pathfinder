@@ -57,14 +57,20 @@ def value(r):
                          1.7976931348623157e+308, -1.7976931348623157e+308])
     if k < 0.2:
         return r.randint(-200, 200) / r.choice([1, 2, 4])
-    if k < 0.35:
+    if k < 0.3:
         return r.uniform(-10, 10)
+    if k < 0.35:
+        # Where exponentials overflow or go subnormal.
+        return r.uniform(-750, 750)
     if k < 0.45:
         return r.randint(-40, 40) * math.pi / 2 + r.uniform(-1e-6, 1e-6)
     if k < 0.75:
         return r.choice([1, -1]) * 10 ** r.uniform(-320, 308)
-    if k < 0.85:
+    if k < 0.8:
         return r.uniform(-1.5, 1.5)
+    if k < 0.87:
+        # Near 1, where `log`, `log2` and `pow` take their own paths.
+        return 1 + r.uniform(-0.1, 0.1) * 10 ** r.uniform(-8, 0)
     v = bits(r)
     return "nan" if v != v else ("inf" if v == math.inf else ("-inf" if v == -math.inf else v))
 

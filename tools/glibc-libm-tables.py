@@ -16,7 +16,15 @@ Read:
 
 - `e_exp_data.c`, `e_log_data.c`, `e_log2_data.c`, `e_pow_log_data.c`:
   Arm's tables and coefficients for `exp`, `exp2`, `exp10`, `log`, `log2`
-  and `pow`.
+  and `pow`;
+- `sincostab.c`, `utan.tbl`, `uatan.tbl`, `asincos.tbl`: IBM's tables for
+  `sin`, `cos`, `tan`, `atan`, `atan2`, `asin` and `acos`,
+  written as 32-bit words; the `BIG_ENDI` half is read, high word first;
+- `root.tbl`, `powtwo.tbl`: the decimal tables `asin` and `acos` start a
+  square root from;
+- `e_j0.c`, `e_j1.c`, `e_jn.c`, `e_lgamma_r.c`, `lgamma_neg.c`: every
+  `static const double` of fdlibm's Bessel functions and `lgamma`, and of
+  glibc's `lgamma` below -2, read as C reads its literals.
 
 The script reads the tables only; nothing of glibc's C runs.
 """
@@ -90,6 +98,53 @@ def numbers(text, pad_macro=None):
     return out
 
 
+def big_endian_words(c, start):
+    """The doubles of an IBM table from the `BIG_ENDI` half of its source:
+    pairs of 32-bit words, high first, from `start` (a regex for the
+    table's opening) to the end of that half."""
+    i = c.index(start)
+    j = c.index("#else", i)
+    words = [int(w, 16) for w in re.findall(r"0[xX]([0-9a-fA-F]+)", c[i:j])]
+    return [(words[k] << 32) | words[k + 1] for k in range(0, len(words), 2)]
+
+
+DECIMAL = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+LITERAL = re.compile(rf"[-+]?0[xX][0-9a-fA-F]*\.?[0-9a-fA-F]*[pP][-+]?\d+|{DECIMAL}")
+
+
+def literal(text):
+    """The double a C literal spells, as C rounds it."""
+    t = text.strip()
+    return float.fromhex(t) if "x" in t.lower() else float(t)
+
+
+def declarations(c):
+    """Every `static const double` of `c`: (name, [values], is_array)."""
+    out = []
+    for body in re.findall(r"static const double\s+(.*?);", c, re.S):
+        depth, start, parts = 0, 0, []
+        for j, ch in enumerate(body):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                parts.append(body[start:j])
+                start = j + 1
+        parts.append(body[start:])
+        for part in parts:
+            m = re.match(r"\s*(\w+)\s*((?:\[\d*\])*)\s*=\s*(.*)", part, re.S)
+            if not m:
+                continue
+            name, dims, value = m.groups()
+            if dims:
+                vals = [literal(v) for v in LITERAL.findall(value)]
+                out.append((name, vals, True))
+            else:
+                out.append((name, [literal(value)], False))
+    return out
+
+
 def emit(name, kind, vals, doc):
     print(f"/// {doc}")
     if kind == "u64":
@@ -109,13 +164,52 @@ def main():
     src = sys.argv[1]
     read = lambda name: strip(open(f"{src}/{name}", encoding="utf-8").read())
     # REUSE-IgnoreStart
-    print("// SPDX-FileCopyrightText: 2018-2024 Free Software Foundation, Inc.")
+    print("// SPDX-FileCopyrightText: 1993 Sun Microsystems, Inc.")
+    print("// SPDX-FileCopyrightText: 2001-2024 Free Software Foundation, Inc.")
     print("// SPDX-FileCopyrightText: 2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>")
-    print("// SPDX-License-Identifier: LGPL-2.1-or-later\n")
+    print("// SPDX-License-Identifier: SunPro AND LGPL-2.1-or-later\n")
     # REUSE-IgnoreEnd
     print("//! glibc 2.39's libm tables, written by `tools/glibc-libm-tables.py`")
-    print("//! from glibc's `sysdeps/ieee754/dbl-64`. Do not edit.\n")
-    print("#![allow(clippy::unreadable_literal, clippy::excessive_precision, reason = \"generated\")]\n")
+    print("//! from glibc's `sysdeps/ieee754/dbl-64`. Do not edit.")
+    print("//!")
+    print("//! The constants of fdlibm's functions: Developed at SunPro, a Sun")
+    print("//! Microsystems, Inc. business. Permission to use, copy, modify, and")
+    print("//! distribute this software is freely granted, provided that this")
+    print("//! notice is preserved.\n")
+    print("#![allow(dead_code, clippy::unreadable_literal, reason = \"generated: every constant of the sources \\")
+    print("    is written, the ones the code names as `one` and `huge` too\")]\n")
+
+    raw = lambda name: open(f"{src}/{name}", encoding="utf-8").read()
+
+    c = raw("sincostab.c")
+    emit("SINCOSTAB", "f64", big_endian_words(c, "__sincostab = { .i = {"),
+         "`__sincostab` (`sincostab.c`): `sin`, its tail, `cos`, its tail, for each 1/128.")
+
+    c = raw("utan.tbl")
+    emit("UTAN_XFG", "f64", big_endian_words(c, "xfg[186][4] = {"),
+         "`xfg` (`utan.tbl`): x_i, F_i, G_i, FF_i for `tan`, i = 16..201, in fours.")
+
+    c = raw("uatan.tbl")
+    emit("UATAN_CIJ", "f64", big_endian_words(c, "cij[241][7] = {"),
+         "`cij` (`uatan.tbl`): x_0 and the coefficients for `atan` and `atan2` on (1/16, 1), in sevens.")
+
+    c = raw("asincos.tbl")
+    emit("ASNCS", "f64", big_endian_words(c, "asncs = { .i = {"),
+         "`asncs` (`asincos.tbl`): the intervals and coefficients of `asin` and `acos`.")
+    for file, name, rust in [("root.tbl", "inroot", "INROOT"), ("powtwo.tbl", "powtwo", "POWTWO")]:
+        c = read(file)
+        m = re.search(rf"{name}\[\d*\]\s*=\s*\{{(.*?)\}}", c, re.S)
+        vals = [bits(float(v)) for v in re.findall(r"[-+]?\d+\.\d*(?:[eE][-+]?\d+)?", m.group(1))]
+        emit(rust, "f64", vals, f"`{name}` (`{file}`), read as C reads its decimal literals.")
+
+    for file, prefix in [("e_j0.c", "J0"), ("e_j1.c", "J1"), ("e_jn.c", "JN"),
+                         ("e_lgamma_r.c", "LGAMMA"), ("lgamma_neg.c", "LGAMMA_NEG")]:
+        for name, vals, array in declarations(read(file)):
+            rust = f"{prefix}_{name.upper()}"
+            if array:
+                emit(rust, "f64", [bits(v) for v in vals], f"`{name}` (`{file}`).")
+            else:
+                emit_const(rust, bits(vals[0]), f"`{name}` (`{file}`).")
 
     c = read("e_exp_data.c")
     n = 128

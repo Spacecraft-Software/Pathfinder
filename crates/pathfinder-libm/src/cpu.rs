@@ -64,3 +64,5 @@ mod tests {
         assert!(!masks("glibc.cpu.hwcaps=AVX2", "AVX2"));
     }
 }
+
+// Rust guideline compliant 2026-05-18

@@ -117,9 +117,9 @@ one does, its Unicode tables generated from Oniguruma's data files.
 - [x] T-078 (P-082) `floor`, `ceil`, `round`, `trunc`, `rint` and `nearbyint` answer a double, as jq's C functions: a negative zero is kept, `-1e70 | ceil` is `-1e+70` (it was 71 digits), `nearbyint` rounds half to even (it rounded half away)
 - [x] T-079 (P-082) A double prints with `dtoa`'s tie rule: of two shortest spellings equally near, the even last digit (`776279296613980.25` is `776279296613980.2`; it was `.3`)
 - [x] T-080 (P-082) jq's C glue: an argument converted to C's `int` or `long` as x86-64 converts it (out of range or NaN is the minimum), and glibc's `significand`, `scalb`, `scalbln`, `ldexp`, `drem`, `frexp`, `modf` and `lgamma_r` (which closes its divergence)
-- [ ] T-081 (P-082) glibc 2.39's libm in Rust (`crates/pathfinder-libm`), replacing the `libm` crate: Sun's fdlibm functions as glibc keeps them, Arm's `exp`/`log`/`pow` family, IBM's `sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`, glibc's own `tgamma`, `lgamma` below -2, Bessel functions, `erf`, `hypot`, `cbrt`; tables written by `tools/glibc-libm-tables.py` from glibc's tarball
-- [ ] T-082 (P-082) glibc's FMA builds: on a processor with FMA and AVX2 the functions glibc builds with `-mfma -mavx2` fuse where GCC fused them, chosen once as glibc's ifunc chooses; `GLIBC_TUNABLES`'s `glibc.cpu.hwcaps` masks are read as glibc reads them
-- [ ] T-083 (P-082) `tools/math-diff.py` finds no difference, with and without FMA
+- [x] T-081 (P-082) glibc 2.39's libm in Rust (`crates/pathfinder-libm`), replacing the `libm` crate: Sun's fdlibm functions as glibc keeps them, Arm's `exp`/`log`/`pow` family, IBM's `sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`, glibc's own `tgamma`, `lgamma` below -2, Bessel functions, `erf`, `hypot`, `cbrt`; tables written by `tools/glibc-libm-tables.py` from glibc's tarball
+- [x] T-082 (P-082) glibc's FMA builds: on a processor with FMA and AVX2 the functions glibc builds with `-mfma -mavx2` fuse where GCC fused them, chosen once as glibc's ifunc chooses; `GLIBC_TUNABLES`'s `glibc.cpu.hwcaps` masks are read as glibc reads them
+- [x] T-083 (P-082) `tools/math-diff.py` finds no difference, with and without FMA: 0 of 200 000 random calls per builtin, all 61
 - [ ] T-068 NUL bytes in the input read as jq reads them: a chunk with no newline cut at its first NUL (`strlen` after `fgets`), a number token read up to a NUL (`1\0` is `1`) (`doc/DIVERGENCES.md`) (optional)
 
 ## Standing

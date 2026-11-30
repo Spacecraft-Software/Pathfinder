@@ -419,3 +419,5 @@ mod tests {
         assert_eq!(logb(f64::from_bits(1)), -1074.0);
     }
 }
+
+// Rust guideline compliant 2026-05-18

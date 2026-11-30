@@ -293,6 +293,31 @@ print. To keep the `jq` name untouched:
   jq's definitions. Only the zone's rules come from `jiff`. Measure a
   time claim with `tools/time-diff.py` under several `TZ`; a change here
   is checked against glibc's source, not against a man page.
+- **The math builtins are glibc's libm** (P-082,
+  `crates/pathfinder-libm`): jq's `sin`, `pow`, `tgamma` and the rest call
+  glibc 2.39, so the crate transcribes its code (fdlibm's functions as
+  glibc keeps them, Arm's `exp`/`log`/`pow`, IBM's trigonometry, glibc's
+  own `tgamma`, `lgamma` below -2, `cbrt`, `hypot`), with every table
+  written by `tools/glibc-libm-tables.py` from glibc's tarball and never
+  edited. jq's answers depend on the processor: glibc runs an FMA build of
+  `exp`, `log`, `log2`, `pow`, `expm1`, `log1p` and IBM's functions where
+  FMA and AVX2 are usable, and the two builds differ in the last bit now
+  and then. `cpu.rs` chooses as glibc's ifunc does, once, and reads
+  `GLIBC_TUNABLES`'s `glibc.cpu.hwcaps` masks the same way, so Pathfinder
+  matches jq on the machine both run on. Each FMA build is the same Rust
+  as the other, generic over `FMA`, with `bits::mla` where GCC fused: a
+  product whose every use is an addition or subtraction in its own basic
+  block (a product used past a branch, or meeting another value at a join,
+  stays apart; of two products added together the first computed is
+  fused). `dla.h`'s exact products are an FMA in that build. When a guess
+  is wrong, compile glibc's file with `gcc -O2 -mfma -mavx2` and read
+  where `vfmadd` lands; that settled `log1p`, `log` near 1 and `pow`'s
+  subnormal path. On x86-64 `__gamma_product` and `__lgamma_product` are
+  ldbl-96's, in `long double` (`f80.rs`). Some answers are not glibc's
+  code at all but GCC's, inlined in jq's binary: `remainder` gives a zero
+  the sign of `x` (x87 `fprem1`) where `drem` is glibc's, and `fmax`/
+  `fmin` keep the first of two equal values. Measure a math claim with
+  `tools/math-diff.py`, with and without `--no-fma`.
 - **Measure the cost of a jq-level definition before adding one per element.**
   A filter-parameter call, `first`, `type` (about 4 µs under jaq 3.1's engine) and
   `and`/`or` (several µs each) are expensive; comparisons (`. < ""` is "not a
@@ -430,6 +455,7 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
 | `crates/pathfinder-core`, `-std`, `-json`, `-fmts` | jaq 3.1.1's engine crates, imported with Pathfinder's patch set applied and grown since (`crates/UPSTREAM.md`). Library names stay `jaq_core`, … so the sources stay diffable against upstream. |
 | `crates/pathfinder-std/src/ctime.rs` | glibc 2.39's `strftime`, `strptime`, `mktime`/`timegm` and `gmtime`/`localtime` in Rust, as jq's release binary runs them (M23); `LGPL-2.1-or-later` for glibc's text. |
 | `crates/pathfinder-regex` | jq 1.8.1's Oniguruma 6.9.10 in Rust (M22): `parse.rs` (`regparse.c`), `tune.rs` and `compile.rs` (`regcomp.c`), `exec.rs` (`regexec.c`), `error.rs` (`regerror.c`), `tables.rs` (its Unicode data, generated). No dependencies; Oniguruma's BSD-2-Clause and notice on what is taken from it. |
+| `crates/pathfinder-libm` | glibc 2.39's libm in Rust (P-082), as jq 1.8.1's release binary computes: `exact.rs`, `exp.rs`, `log.rs`, `pow.rs`, `expm1.rs`, `hyper.rs`, `sin.rs`, `tan.rs`, `atan.rs`, `asin.rs`, `erf.rs`, `gamma.rs`, `bessel.rs`; `cpu.rs` (glibc's FMA dispatch), `f80.rs` (the x87's `long double`), `tables.rs` (generated). No dependencies. |
 | `crates/pathfinder-all` | jaq 3.1.1's `jaq-all` (lib `jaq_all`): compiling, running, reading and writing on the engine crates. Its `defs.jq` holds definitions that need every engine crate (`format`). |
 | `crates/pathfinder-jaq` | jaq 3.1.1's CLI, with the CLI hunks of the patch set, as the library `jaq` the shim runs (`jaq::run`). `publish = false`; never installed. |
 | `crates/pathfinder/tests/differential.rs` | The compatibility contract: byte-exact agreement with real jq on chosen cases. |
@@ -438,6 +464,8 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
 | `tools/jq-tables.py` | Writes `jq_tables.rs` from jq 1.8.1's `src/` (parser tables, C builtins). |
 | `tools/regex-diff.py` | Random regexes through jq 1.8.1 and the engine, compared case by case (M22). |
 | `tools/time-diff.py` | Random time calls through jq 1.8.1 and the engine under several zones, compared case by case (M23). |
+| `tools/math-diff.py` | Random calls of every math builtin through jq 1.8.1 and the engine, also with FMA masked (`--no-fma`), compared case by case (P-082). |
+| `tools/glibc-libm-tables.py` | Writes `pathfinder-libm`'s `tables.rs` from glibc 2.39's `sysdeps/ieee754/dbl-64`. |
 | `tools/onig-tables.py` | Writes `pathfinder-regex`'s `tables.rs` from the Oniguruma in jq 1.8.1's tarball (properties, folds, grapheme breaks, ISO-8859-1 types). |
 | `fuzz/` | `cargo fuzz` targets for jq's argv, the front end, and evaluation through the engine crates; see Fuzzing. Its own Cargo root. |
 | `SKILL.md` | Agent-facing description of the shim. Frontmatter first, so its licence is in `REUSE.toml`; keep `description` ≤ 1000 rendered characters. |
@@ -485,5 +513,9 @@ to them. The shim crate, `crates/pathfinder`, is `GPL-3.0-or-later` only.
 `crates/pathfinder-regex` carries inline headers: its generated tables are
 Oniguruma's `BSD-2-Clause` (K.Kosako's notice), the files transcribing
 Oniguruma's code `BSD-2-Clause AND (GPL-3.0-or-later OR MIT)`, the rest
-`GPL-3.0-or-later OR MIT`. Commits to a Spacecraft Software remote must be signed
+`GPL-3.0-or-later OR MIT`. `crates/pathfinder-libm` carries inline headers
+too: what it transcribes from glibc is `LGPL-2.1-or-later` (the Free
+Software Foundation's notice), fdlibm's functions and constants keep Sun's
+notice (`SunPro`), and Pathfinder's own text is `GPL-3.0-or-later OR MIT`.
+Commits to a Spacecraft Software remote must be signed
 and show "Verified" (§6.3).
