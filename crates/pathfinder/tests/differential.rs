@@ -176,6 +176,25 @@ static CASES: &[Case] = &[
     c(r#"{"a":null}"#, &["-c", ".a.b |= 5"]),
     c(r#"{"a":[1]}"#, &["-c", ".a[] += 1"]),
     c("[1,2,3]", &["-c", ".[1,2] |= empty"]),
+    // Several paths from a subscript with no comma: jq deletes them together,
+    // at the end (the engine deleted `.[0]` first and shifted `.[1]`, M24).
+    c(
+        "[1,2,3]",
+        &[
+            "-c",
+            "(.[range(2)] |= empty), ([.] | .[0][range(2)] |= empty), \
+             (.[range(2)] += 10), ({} | .a[range(2)] |= empty)",
+        ],
+    ),
+    c(
+        "[1,2,3,4]",
+        &[
+            "-c",
+            "((.[0], .[2]) |= empty), ((.[0], .[0]) |= empty), ([[1,2],[3]] \
+             | (.[0][0], .[1][0]) |= empty), ({\"a\":[1,2,3]} | (.a[0], .a) |= empty), \
+             (null | (.a, .b) //= 3)",
+        ],
+    ),
     c(r#"[{"v":1},{"w":{}}]"#, &["-c", "map(.w.x = 1)"]),
     c(r#"{"a":1}"#, &["-c", ".b //= 7"]),
     c(r#"{"a":1}"#, &["-c", "try (.a.b = 1) catch ."]),

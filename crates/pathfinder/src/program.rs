@@ -391,8 +391,8 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(64 << 20)
             .spawn(|| {
-                let nested = |n: usize| format!("{}(.a, .b) |= 1{}", "[".repeat(n), "]".repeat(n));
-                let chain = |n: usize| format!("(.a, .b) |= (1{})", " + 1".repeat(n));
+                let nested = |n: usize| format!("{}@nope{}", "[".repeat(n), "]".repeat(n));
+                let chain = |n: usize| format!("@nope, (1{})", " + 1".repeat(n));
                 for src in [nested(400), chain(1400)] {
                     let a = plain(&src);
                     assert!(a.syntax_rewritten, "{}", &src[..40]);
