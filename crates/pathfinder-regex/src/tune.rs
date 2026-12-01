@@ -29,12 +29,71 @@ pub fn tune(root: &mut Node, groups: usize) -> Result<(), Error> {
     if backrefed.iter().any(|&g| g > groups) {
         return Err(Error::new(E::InvalidBackref));
     }
+    reduce_string_list(root);
     Tuner {
         caps: RefCell::new(caps),
         backrefed,
         measuring: RefCell::new(Vec::new()),
     }
     .tune(root, false)
+}
+
+/// `reduce_string_list`, over the whole tree before `tune_tree`: strings
+/// side by side in a list, of the same kind, are one string. Nothing
+/// matches otherwise, but the search optimizer reads what a string begins
+/// with (`\n{,3}` is `\n` and the literal `{,3}`, one string).
+fn reduce_string_list(n: &mut Node) {
+    fn as_str(n: &Node) -> Option<(&[u8], bool)> {
+        match n {
+            Node::Str { bytes, icase } => Some((bytes, *icase)),
+            Node::Empty => Some((&[], false)),
+            _ => None,
+        }
+    }
+    match n {
+        Node::List(xs) => {
+            let mut out: Vec<Node> = Vec::with_capacity(xs.len());
+            for mut x in std::mem::take(xs) {
+                if let (Some(prev), Some((b, icase))) = (out.last_mut(), as_str(&x))
+                    && let Some((a, picase)) = as_str(prev)
+                    && picase == icase
+                {
+                    let mut bytes = a.to_vec();
+                    bytes.extend_from_slice(b);
+                    *prev = Node::Str { bytes, icase };
+                    continue;
+                }
+                reduce_string_list(&mut x);
+                out.push(x);
+            }
+            *xs = out;
+        }
+        _ => {
+            for c in children_mut(n) {
+                reduce_string_list(c);
+            }
+        }
+    }
+}
+
+/// A node's children, to change.
+fn children_mut(n: &mut Node) -> Vec<&mut Node> {
+    match n {
+        Node::List(xs) | Node::Alt(xs) => xs.iter_mut().collect(),
+        Node::Look { body, .. }
+        | Node::LookBehind { body, .. }
+        | Node::Quant { body, .. }
+        | Node::Atomic(body)
+        | Node::Capture { body, .. }
+        | Node::Group(body) => vec![body],
+        Node::IfElse { cond, then, els } => {
+            let mut v: Vec<&mut Node> = vec![cond];
+            v.extend(then.as_deref_mut());
+            v.extend(els.as_deref_mut());
+            v
+        }
+        _ => Vec::new(),
+    }
 }
 
 struct Tuner {
@@ -93,12 +152,25 @@ fn children(n: &Node) -> Vec<&Node> {
 }
 
 impl Tuner {
+    /// `node_min_byte_len`, a backreference by its group's.
+    fn min_byte_len(&self, n: &Node) -> u32 {
+        let caps = self.caps.borrow();
+        let refs: Vec<Option<&Node>> = caps.iter().map(Option::as_ref).collect();
+        crate::opt::min_byte_len(
+            n,
+            &crate::opt::Env {
+                caps: &refs,
+                backrefed: &self.backrefed,
+            },
+        )
+    }
+
     fn tune(&self, n: &mut Node, in_lb: bool) -> Result<(), Error> {
         match n {
             Node::List(xs) => {
                 for i in 0..xs.len() {
                     self.tune(&mut xs[i], in_lb)?;
-                    if in_lb && i > 0 {
+                    if i > 0 {
                         let (head, tail) = xs.split_at_mut(i);
                         tune_next(&mut head[i - 1], &tail[0]);
                     }
@@ -119,10 +191,18 @@ impl Tuner {
                 self.caps.borrow_mut()[*num] = Some((**body).clone());
             }
             Node::Quant {
-                body, lower, upper, ..
+                body,
+                lower,
+                upper,
+                greedy,
+                head_exact,
+                ..
             } => {
+                // `tune_quant`: its emptiness first, before the body is
+                // tuned.
+                let not_empty = *upper == Some(0) || self.min_byte_len(body) != 0;
                 self.tune(body, in_lb)?;
-                // `tune_quant`'s "expand string": `a{3}` is `aaa`, up to
+                // "expand string": `a{3}` is `aaa`, up to
                 // `EXPAND_STRING_MAX_LENGTH` bytes. It matters in a
                 // lookbehind, whose reduction reads a string.
                 if let Node::Str {
@@ -137,6 +217,22 @@ impl Tuner {
                         bytes: bytes.repeat(*lower as usize),
                         icase: false,
                     };
+                    return Ok(());
+                }
+                // What a match of the body begins with, for
+                // `OP_PUSH_OR_JUMP_EXACT1`; a repeat of a repeat takes the
+                // inner one's.
+                if *greedy && not_empty {
+                    if let Node::Quant {
+                        head_exact: inner, ..
+                    } = &mut **body
+                    {
+                        if inner.is_some() {
+                            *head_exact = inner.take();
+                        }
+                    } else {
+                        *head_exact = head_exact_of(body).map(Box::from);
+                    }
                 }
             }
             Node::Group(body)
@@ -509,10 +605,11 @@ fn node_reduce(n: &mut Node) -> i32 {
     0
 }
 
-/// `tune_next`'s automatic possessivisation, `a*b` => `(?>a*)b`: a greedy
-/// unbounded repeat of something that cannot begin what follows. It keeps
-/// what matches; in a lookbehind it keeps the repeat from being reduced
-/// (`(?<=b*)` is valid, `(?<=b* )` is not). Done there only.
+/// `tune_next`: a greedy unbounded repeat notes the string what follows
+/// begins with (`next_head_exact`, `USE_QUANT_PEEK_NEXT`), and is made
+/// possessive when it repeats something that cannot begin what follows,
+/// `a*b` => `(?>a*)b`. Neither changes what matches; both change how many
+/// times the matcher backtracks, which jq's retry limit counts.
 fn tune_next(node: &mut Node, next: &Node) {
     let mut node = node;
     while let Node::Capture { body, .. } = node {
@@ -523,10 +620,17 @@ fn tune_next(node: &mut Node, next: &Node) {
         lower,
         upper: None,
         greedy: true,
+        next_head_exact,
+        ..
     } = node
     else {
         return;
     };
+    if let Some(s) = head_exact_of(next)
+        && s[0] != 0
+    {
+        *next_head_exact = Some(Box::from(s));
+    }
     if *lower > 1 || !is_strict_real_node(body) {
         return;
     }
@@ -536,6 +640,33 @@ fn tune_next(node: &mut Node, next: &Node) {
     if is_exclusive(x, y) {
         let q = std::mem::replace(node, Node::Empty);
         *node = Node::Atomic(Box::new(q));
+    }
+}
+
+/// `get_tree_head_literal` with `exact` 1: the string a match of `n`
+/// begins with, if it begins with a case-sensitive string.
+pub fn head_exact_of(n: &Node) -> Option<&[u8]> {
+    match n {
+        Node::Str {
+            bytes,
+            icase: false,
+        } if !bytes.is_empty() => Some(bytes),
+        Node::List(xs) => xs.first().and_then(head_exact_of),
+        Node::Quant {
+            body,
+            lower,
+            head_exact,
+            ..
+        } if *lower > 0 => head_exact.as_deref().or_else(|| head_exact_of(body)),
+        Node::Group(body)
+        | Node::Capture { body, .. }
+        | Node::Atomic(body)
+        | Node::Look {
+            behind: false,
+            not: false,
+            body,
+        } => head_exact_of(body),
+        _ => None,
     }
 }
 

@@ -2411,15 +2411,15 @@ fn general_newline() -> Node {
 fn text_segment() -> Node {
     Node::Atomic(Box::new(Node::List(vec![
         Node::Any { multiline: true },
-        Node::Quant {
-            body: Box::new(Node::List(vec![
+        Node::quant(
+            Node::List(vec![
                 Node::Anchor(Anchor::NoTextSegmentBoundary),
                 Node::Any { multiline: true },
-            ])),
-            lower: 0,
-            upper: None,
-            greedy: true,
-        },
+            ]),
+            0,
+            None,
+            true,
+        ),
     ])))
 }
 
@@ -2472,12 +2472,7 @@ fn assign_quantifier_body(
         let q = if rep.lower == 1 && rep.upper == Some(1) {
             body
         } else {
-            Node::Quant {
-                body: Box::new(body),
-                lower: rep.lower,
-                upper: rep.upper,
-                greedy: rep.greedy,
-            }
+            Node::quant(body, rep.lower, rep.upper, rep.greedy)
         };
         if rep.possessive {
             Node::Atomic(Box::new(q))
@@ -2533,12 +2528,7 @@ fn assign_quantifier_body(
 
 /// A quantifier over `body`, possessive as `rep` asks.
 fn quantified(rep: Rep, body: Node) -> Node {
-    let q = Node::Quant {
-        body: Box::new(body),
-        lower: rep.lower,
-        upper: rep.upper,
-        greedy: rep.greedy,
-    };
+    let q = Node::quant(body, rep.lower, rep.upper, rep.greedy);
     if rep.possessive {
         Node::Atomic(Box::new(q))
     } else {
@@ -2575,6 +2565,7 @@ fn reduce_nested_quantifier(rep: Rep, child: Node) -> Result<Node, Error> {
         lower,
         upper,
         greedy,
+        ..
     } = child
     else {
         unreachable!("a nested quantifier")
@@ -2593,12 +2584,7 @@ fn reduce_nested_quantifier(rep: Rep, child: Node) -> Result<Node, Error> {
             body,
         )
     };
-    let child = |body| Node::Quant {
-        body,
-        lower: c.0,
-        upper: c.1,
-        greedy: c.2,
-    };
+    let child = |body: Box<Node>| Node::quant(*body, c.0, c.1, c.2);
     let (Some(pnum), Some(cnum)) = (pnum, cnum) else {
         if rep.upper == Some(rep.lower) && c.1 == Some(c.0) {
             // `onig_positive_int_multiply`: past `INT_MAX` is too big.
@@ -2624,17 +2610,7 @@ fn reduce_nested_quantifier(rep: Rep, child: Node) -> Result<Node, Error> {
         P => with(1, None, true, *body),
         Aq => with(0, None, false, *body),
         Qq => with(0, Some(1), false, *body),
-        PQq => with(
-            0,
-            Some(1),
-            false,
-            Node::Quant {
-                body,
-                lower: 1,
-                upper: None,
-                greedy: true,
-            },
-        ),
+        PQq => with(0, Some(1), false, Node::quant(*body, 1, None, true)),
         Asis => quantified(rep, child(body)),
     })
 }

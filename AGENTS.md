@@ -285,6 +285,24 @@ print. To keep the `jq` name untouched:
   compared line by line. jq's own limit applies: its `main` lowers
   Oniguruma's parse depth limit to 1024, so 512 nested groups are
   `parse depth limit over`.
+  Where a search gives up is Oniguruma's too (T-087): `retry-limit-in-match
+  over` comes after 10 000 000 backtracks from one start, so what decides
+  it is every backtrack Oniguruma takes and every start it tries. The
+  search is `search_in_range` over what its optimizer found (`opt.rs`,
+  `set_optimize_info_from_tree`: an exact string or a map of first bytes,
+  their distances, the anchors); a repeat compiles to Oniguruma's shapes
+  (`.*` is one `ANYCHAR_STAR`, a repeat whose body or follower begins
+  with a string pushes only where the text has its first byte, `(?>a*)`
+  pushes and pops); tuning's `tune_next` runs on every list and adjacent
+  strings are joined first (`reduce_string_list`); an empty iteration of a
+  loop holding a group backreferenced from outside it is judged by that
+  group's captures (`EMPTY_CHECK_END_MEMST`, groups 1 to 31, through
+  `set_parent_node_trav`'s chain, which stops at a list's second item). A
+  change to any of these is measured with `tools/regex-retry-diff.py`,
+  which builds the Oniguruma in jq's tarball and compares every search,
+  captures included, at limits from 1 to 10 000 000; `--case` shows one,
+  and the example `onig-retry --dump PATTERN` prints the program to set
+  beside `ONIG_DEBUG_COMPILE`'s.
 - **The time builtins are glibc's** (M23,
   `pathfinder-std/src/ctime.rs`): jq's `gmtime`, `mktime`, `strftime`,
   `strptime` and their local forms call the C library, and its release
@@ -461,7 +479,7 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
 | `crates/pathfinder/src/syntax/print.rs` | Fully parenthesised printer: parser validation, and pattern text for rewrites. |
 | `crates/pathfinder-core`, `-std`, `-json`, `-fmts` | jaq 3.1.1's engine crates, imported with Pathfinder's patch set applied and grown since (`crates/UPSTREAM.md`). Library names stay `jaq_core`, … so the sources stay diffable against upstream. |
 | `crates/pathfinder-std/src/ctime.rs` | glibc 2.39's `strftime`, `strptime`, `mktime`/`timegm` and `gmtime`/`localtime` in Rust, as jq's release binary runs them (M23); `LGPL-2.1-or-later` for glibc's text. |
-| `crates/pathfinder-regex` | jq 1.8.1's Oniguruma 6.9.10 in Rust (M22): `parse.rs` (`regparse.c`), `tune.rs` and `compile.rs` (`regcomp.c`), `exec.rs` (`regexec.c`), `error.rs` (`regerror.c`), `tables.rs` (its Unicode data, generated). No dependencies; Oniguruma's BSD-2-Clause and notice on what is taken from it. |
+| `crates/pathfinder-regex` | jq 1.8.1's Oniguruma 6.9.10 in Rust (M22): `parse.rs` (`regparse.c`), `tune.rs`, `compile.rs` and `opt.rs` (`regcomp.c`), `exec.rs` (`regexec.c`), `error.rs` (`regerror.c`), `tables.rs` (its Unicode data, generated). No dependencies; Oniguruma's BSD-2-Clause and notice on what is taken from it. |
 | `crates/pathfinder-libm` | glibc 2.39's libm in Rust (P-082), as jq 1.8.1's release binary computes: `exact.rs`, `exp.rs`, `log.rs`, `pow.rs`, `expm1.rs`, `hyper.rs`, `sin.rs`, `tan.rs`, `atan.rs`, `asin.rs`, `erf.rs`, `gamma.rs`, `bessel.rs`; `cpu.rs` (glibc's FMA dispatch), `f80.rs` (the x87's `long double`), `tables.rs` (generated). No dependencies. |
 | `crates/pathfinder-all` | jaq 3.1.1's `jaq-all` (lib `jaq_all`): compiling, running, reading and writing on the engine crates. Its `defs.jq` holds definitions that need every engine crate (`format`). |
 | `crates/pathfinder-jaq` | jaq 3.1.1's CLI, with the CLI hunks of the patch set, as the library `jaq` the shim runs (`jaq::run`). `publish = false`; never installed. |
@@ -470,6 +488,7 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
 | `crates/pathfinder/tests/native.rs` | The native surface: mode cascade, JSON shapes, exit codes, and that the `jq` name is unchanged under an agent environment. |
 | `tools/jq-tables.py` | Writes `jq_tables.rs` from jq 1.8.1's `src/` (parser tables, C builtins). |
 | `tools/regex-diff.py` | Random regexes through jq 1.8.1 and the engine, compared case by case (M22). |
+| `tools/regex-retry-diff.py`, `tools/onig-retry.c` | Random searches through jq's Oniguruma (built from its tarball) and the engine (`examples/onig-retry.rs`) at small retry limits, compared with every capture (T-087). |
 | `tools/time-diff.py` | Random time calls through jq 1.8.1 and the engine under several zones, compared case by case (M23). |
 | `tools/math-diff.py` | Random calls of every math builtin through jq 1.8.1 and the engine, also with FMA masked (`--no-fma`), compared case by case (P-082). |
 | `tools/glibc-libm-tables.py` | Writes `pathfinder-libm`'s `tables.rs` from glibc 2.39's `sysdeps/ieee754/dbl-64`. |

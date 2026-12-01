@@ -26,6 +26,7 @@ mod compile;
 mod enc;
 mod error;
 mod exec;
+mod opt;
 mod parse;
 mod tables;
 mod tune;
@@ -104,6 +105,7 @@ impl Regex {
             search: exec::SearchOptions {
                 longest: options.longest,
                 not_empty: options.not_empty,
+                retry_limit: exec::RETRY_LIMIT_IN_MATCH,
             },
         })
     }
@@ -128,8 +130,15 @@ impl Regex {
         Searcher {
             re: self,
             text,
-            hints: exec::Hints::default(),
+            hints: exec::Hints,
         }
+    }
+
+    /// Sets how many backtracks one start of a search may take before it
+    /// gives up (`onig_set_retry_limit_in_match`; `0` for no limit). jq
+    /// keeps Oniguruma's default, 10 000 000.
+    pub fn set_retry_limit(&mut self, limit: u64) {
+        self.search.retry_limit = limit;
     }
 
     /// The number of capture groups.

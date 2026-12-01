@@ -2486,6 +2486,34 @@ static NATIVE_CASES: &[Case] = &[
     c(r#""aaa""#, &["-c", r#"[match("a";"gl")|.offset]"#]),
     c(r#""aaab""#, &["-c", r#"[match("a";"gl")|.offset]"#]),
     c(r#""abab""#, &["-c", r#"[match("(?=.*b)a";"gl")|.offset]"#]),
+    // Where Oniguruma gives up (`retry-limit-in-match over`, 10 000 000
+    // backtracks from one start) depends on its instruction shapes, the
+    // starts its search tries, and its empty checks: the engine fuzzer's
+    // finds (M24, T-087). Here jq answers `{}` on the second text and gives
+    // up on the first; on the repeated pattern it gives up.
+    c(
+        "null",
+        &[
+            "-c",
+            r#"["IM='+\u0081\u0081\u0081P\u0081\u0081\u0081\u0081JJJJK¸5JJJJ¾¾¾)s)se", "44444444444[.]e", "{a{a{a{" | try capture(".]+^]{{{{.{L,18}{|.***{7}*{{|") catch .]"#,
+        ],
+    ),
+    c(
+        r#""\u007f/b/wi|||Ttvb/||||c|{whi||\t[.[]th_.|.||zc|)+>*\\3] &/""#,
+        &[
+            "-c",
+            "try (capture(\"false*(?i)Ja\u{1d}*=-&?*|(\u{623}a=-#|t\\/b\\/wi|||Ttvb\\/||||c|{whi||\\t[.[]th_.|.||zc|)+>*\\\\3] &/\"*487)) catch .",
+        ],
+    ),
+    // Global matches at the end of a text (a search where its start and
+    // range meet), anchors, and `.*` at the head.
+    c(
+        "null",
+        &[
+            "-c",
+            r#"[("aaa", "ab\n", "", "a\nb\n") | [match("a*", "$", "^", "\\z", "\\Z", "b|", ".*", "(?<=a)", "\\Gb?"; "g") | [.offset, .length]]], ("xaxbxc" | gsub(""; "-")), ("a.b.c" | [scan("\\.?")])"#,
+        ],
+    ),
     // jq lowers Oniguruma's parse depth limit to 1024: 511 nested groups
     // compile, 512 do not, and a chain of quantifiers counts as deep.
     c(

@@ -27,6 +27,24 @@ pub enum Op {
     },
     Anchor(Anchor),
     Push(usize),
+    /// `OP_PUSH_OR_JUMP_EXACT1`: pushes `to` where the text has `c` next,
+    /// jumps to it elsewhere.
+    PushOrJumpExact1 {
+        to: usize,
+        c: u8,
+    },
+    /// `OP_PUSH_IF_PEEK_NEXT`: pushes `to` only where the text has `c`
+    /// next.
+    PushIfPeekNext {
+        to: usize,
+        c: u8,
+    },
+    /// `OP_ANYCHAR_STAR` and its kin: `.*` in one instruction, pushing
+    /// the way on before each character, or only before each `peek`.
+    AnyStar {
+        multiline: bool,
+        peek: Option<u8>,
+    },
     Jump(usize),
     /// Drops the top of the stack (`OP_POP`).
     Pop,
@@ -35,7 +53,13 @@ pub enum Op {
     MemEnd(usize),
     EmptyCheckStart(usize),
     /// Skips the next instruction when the body matched nothing.
-    EmptyCheckEnd(usize),
+    /// `memst` holds the groups (bits 1 to 31) whose captures decide
+    /// whether an iteration was empty (`OP_EMPTY_CHECK_END_MEMST`); 0 for
+    /// the plain check.
+    EmptyCheckEnd {
+        id: usize,
+        memst: u32,
+    },
     Repeat {
         id: usize,
         greedy: bool,
@@ -74,113 +98,28 @@ pub struct Program {
     pub ops: Vec<Op>,
     /// Each repeat counter's bounds; `None` for no upper bound.
     pub repeats: Vec<(u32, Option<u32>)>,
-    /// What every match must contain at or after its start (see
-    /// [`Required`]).
-    pub required: Vec<Required>,
-}
-
-/// Something every match contains at or after where it starts: an exact
-/// string, or one of a set of ASCII bytes. Oniguruma's search finds such a
-/// literal first (`set_optimize_info_from_tree`, `forward_search`) and
-/// answers "no match" without matching when the text lacks it, which is
-/// what keeps `(a*)*b` on a text with no `b` from reaching the retry
-/// limit. Only what Oniguruma can take is taken: case-sensitive strings,
-/// and classes or alternatives of single-byte characters (`[bc]`,
-/// `b|c`); `\d`, which has multibyte members, gives nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Required {
-    Exact(Box<[u8]>),
-    Bytes([u64; 2]),
-}
-
-impl Required {
-    /// The first place at or after `from` in `text` it starts at, if any.
-    pub fn first_in(&self, text: &[u8], from: usize) -> Option<usize> {
-        let t = &text[from..];
-        match self {
-            Self::Exact(b) => t.windows(b.len()).position(|w| w == &**b),
-            Self::Bytes(set) => t
-                .iter()
-                .position(|&c| c < 0x80 && set[usize::from(c >> 6)] & (1 << (c & 63)) != 0),
-        }
-        .map(|p| p + from)
-    }
-}
-
-/// The required items of `n` (see [`Required`]): those of every item of
-/// a sequence, of a repeat's body when it repeats at least once, of a
-/// positive lookahead (it reads on from the match), and for alternatives
-/// the first item of each branch as a set of bytes.
-fn required(n: &Node, out: &mut Vec<Required>) {
-    match n {
-        Node::Str {
-            bytes,
-            icase: false,
-        } if !bytes.is_empty() => out.push(Required::Exact(bytes.clone().into_boxed_slice())),
-        Node::Class(cc) => {
-            if let Some(set) = ascii_set(cc) {
-                out.push(Required::Bytes(set));
-            }
-        }
-        Node::List(xs) => {
-            for x in xs {
-                required(x, out);
-            }
-        }
-        Node::Quant { body, lower, .. } if *lower > 0 => required(body, out),
-        Node::Capture { body, .. }
-        | Node::Group(body)
-        | Node::Atomic(body)
-        | Node::Look {
-            behind: false,
-            not: false,
-            body,
-        } => required(body, out),
-        Node::Alt(xs) => {
-            let mut set = [0u64; 2];
-            for x in xs {
-                let mut items = Vec::new();
-                required(x, &mut items);
-                let Some(first) = items.first() else {
-                    return;
-                };
-                match first {
-                    Required::Exact(b) => {
-                        let c = b[0];
-                        if c >= 0x80 {
-                            return;
-                        }
-                        set[usize::from(c >> 6)] |= 1 << (c & 63);
-                    }
-                    Required::Bytes(s) => {
-                        set[0] |= s[0];
-                        set[1] |= s[1];
-                    }
-                }
-            }
-            out.push(Required::Bytes(set));
-        }
-        _ => {}
-    }
-}
-
-/// A class's members when they are all ASCII bytes and it is not negated.
-fn ascii_set(cc: &Class) -> Option<[u64; 2]> {
-    if cc.not || !cc.ranges.is_empty() || cc.bits[2] != 0 || cc.bits[3] != 0 {
-        return None;
-    }
-    let set = [cc.bits[0], cc.bits[1]];
-    (set != [0, 0]).then_some(set)
+    /// Where a search looks for a match ([`crate::opt`]).
+    pub info: crate::opt::Info,
 }
 
 /// Compiles a tuned tree (`compile_tree`, then `OP_END`).
 pub fn compile(root: &Node) -> Program {
+    let mut caps = Vec::new();
+    collect_captures(root, &mut caps);
+    let mut backrefed = Vec::new();
+    collect_backrefs(root, &mut backrefed);
+    let env = crate::opt::Env {
+        caps: &caps,
+        backrefed: &backrefed,
+    };
     let mut c = Compiler {
         ops: Vec::new(),
         repeats: Vec::new(),
         empty_checks: 0,
         marks: 0,
         has_keep: false,
+        env: &env,
+        memst: empty_status(root, &env),
     };
     c.has_keep = has_keep(root);
     c.tree(root);
@@ -188,12 +127,160 @@ pub fn compile(root: &Node) -> Program {
         c.ops.push(Op::UpdateKeep);
     }
     c.ops.push(Op::End);
-    let mut req = Vec::new();
-    required(root, &mut req);
     Program {
         ops: c.ops,
         repeats: c.repeats,
-        required: req,
+        info: crate::opt::info(root, &env),
+    }
+}
+
+/// A node's identity while the tree is not changed.
+fn node_id(n: &Node) -> usize {
+    std::ptr::from_ref(n) as usize
+}
+
+/// `quantifiers_memory_node_info`: whether a repeat's body captures.
+fn has_capture(n: &Node) -> bool {
+    match n {
+        Node::Capture { .. } => true,
+        Node::Quant { upper: Some(0), .. } => false,
+        _ => children(n).into_iter().any(has_capture),
+    }
+}
+
+/// `set_empty_repeat_node_trav` and `set_empty_status_check_trav`: for
+/// each repeat that can match nothing and holds a group backreferenced
+/// from outside it, the group's bit (`MEM_STATUS_LIMIT_ON`, groups 1 to
+/// 31), which makes its empty check look at the group's captures.
+fn empty_status(root: &Node, env: &crate::opt::Env<'_>) -> std::collections::HashMap<usize, u32> {
+    let mut out = std::collections::HashMap::new();
+    if env.backrefed.is_empty() {
+        return out;
+    }
+    let mut ern: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    empty_repeat_nodes(root, None, env, &mut ern);
+    let mut ancestors = Vec::new();
+    status_checks(root, &ern, &mut ancestors, &mut out);
+    out
+}
+
+/// `set_empty_repeat_node_trav`: each backreferenced group's innermost
+/// repeat that can match nothing, not counting through a positive
+/// lookaround.
+fn empty_repeat_nodes(
+    n: &Node,
+    empty: Option<usize>,
+    env: &crate::opt::Env<'_>,
+    ern: &mut std::collections::HashMap<usize, usize>,
+) {
+    match n {
+        Node::Look {
+            not: false, body, ..
+        }
+        | Node::LookBehind {
+            not: false, body, ..
+        } => empty_repeat_nodes(body, None, env, ern),
+        Node::Quant { body, upper, .. } => {
+            let empty = if emptiness(body, *upper, env) {
+                Some(node_id(n))
+            } else {
+                empty
+            };
+            empty_repeat_nodes(body, empty, env, ern);
+        }
+        Node::Capture { num, body } => {
+            empty_repeat_nodes(body, empty, env, ern);
+            if let Some(e) = empty
+                && env.backrefed.contains(num)
+            {
+                ern.insert(*num, e);
+            }
+        }
+        _ => {
+            for c in children(n) {
+                empty_repeat_nodes(c, empty, env, ern);
+            }
+        }
+    }
+}
+
+/// `set_empty_status_check_trav`: a backreference outside its group's
+/// empty repeat turns that repeat's check on for the group.
+fn status_checks(
+    n: &Node,
+    ern: &std::collections::HashMap<usize, usize>,
+    ancestors: &mut Vec<usize>,
+    out: &mut std::collections::HashMap<usize, u32>,
+) {
+    let groups = match n {
+        Node::Backref { groups, .. } | Node::BackrefCheck { groups } => Some(groups),
+        _ => None,
+    };
+    for &g in groups.into_iter().flatten() {
+        if let Some(&q) = ern.get(&g)
+            && !ancestors.contains(&q)
+        {
+            let bits = out.entry(q).or_insert(0);
+            if (1..32).contains(&g) {
+                *bits |= 1 << g;
+            }
+        }
+    }
+    ancestors.push(node_id(n));
+    for (i, c) in children(n).into_iter().enumerate() {
+        // `set_parent_node_trav` links each item of a list or an
+        // alternation to the cell holding it, and only the first cell to
+        // the node above: from any later item `is_ancestor_node` sees no
+        // further up.
+        if i > 0 && matches!(n, Node::List(_) | Node::Alt(_)) {
+            status_checks(c, ern, &mut Vec::new(), out);
+        } else {
+            status_checks(c, ern, ancestors, out);
+        }
+    }
+    ancestors.pop();
+}
+
+/// Each capture group's tuned body, by number.
+fn collect_captures<'a>(n: &'a Node, out: &mut Vec<Option<&'a Node>>) {
+    if let Node::Capture { num, body } = n {
+        if out.len() <= *num {
+            out.resize(*num + 1, None);
+        }
+        out[*num] = Some(body);
+    }
+    for c in children(n) {
+        collect_captures(c, out);
+    }
+}
+
+/// The groups a backreference names (`backrefed_mem`).
+fn collect_backrefs(n: &Node, out: &mut Vec<usize>) {
+    if let Node::Backref { groups, .. } | Node::BackrefCheck { groups } = n {
+        out.extend(groups);
+    }
+    for c in children(n) {
+        collect_backrefs(c, out);
+    }
+}
+
+/// A node's children.
+fn children(n: &Node) -> Vec<&Node> {
+    match n {
+        Node::List(xs) | Node::Alt(xs) => xs.iter().collect(),
+        Node::Look { body, .. }
+        | Node::LookBehind { body, .. }
+        | Node::Quant { body, .. }
+        | Node::Atomic(body)
+        | Node::Capture { body, .. }
+        | Node::Group(body) => vec![body],
+        Node::IfElse { cond, then, els } => {
+            let mut v: Vec<&Node> = vec![cond];
+            v.extend(then.as_deref());
+            v.extend(els.as_deref());
+            v
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -216,15 +303,18 @@ fn has_keep(n: &Node) -> bool {
     }
 }
 
-struct Compiler {
+struct Compiler<'e> {
     ops: Vec<Op>,
     repeats: Vec<(u32, Option<u32>)>,
     empty_checks: usize,
     marks: usize,
     has_keep: bool,
+    env: &'e crate::opt::Env<'e>,
+    /// Each repeat's `empty_status_mem`, by node.
+    memst: std::collections::HashMap<usize, u32>,
 }
 
-impl Compiler {
+impl Compiler<'_> {
     fn here(&self) -> usize {
         self.ops.len()
     }
@@ -287,6 +377,20 @@ impl Compiler {
             }
             Node::Group(body) => self.tree(body),
             Node::Atomic(body) => {
+                if let Some((qb, lower)) = strict_real_repeat(body) {
+                    // `STRICT_REAL_REPEAT`: `(?>a*)` as a loop that pops
+                    // each way out it pushed.
+                    for _ in 0..lower {
+                        self.tree(qb);
+                    }
+                    let top = self.here();
+                    let push = self.hole();
+                    self.tree(qb);
+                    self.ops.push(Op::Pop);
+                    self.ops.push(Op::Jump(top));
+                    self.ops[push] = Op::Push(self.here());
+                    return;
+                }
                 let id = self.mark();
                 self.ops.push(Op::Mark(id));
                 self.tree(body);
@@ -361,12 +465,7 @@ impl Compiler {
                 self.ops[push] = Op::Push(self.here());
                 self.ops.push(Op::Pop);
             }
-            Node::Quant {
-                body,
-                lower,
-                upper,
-                greedy,
-            } => self.quant(body, *lower, *upper, *greedy),
+            Node::Quant { .. } => self.quant(n),
             Node::Backref { groups, icase, .. } => self.ops.push(Op::Backref {
                 groups: groups.clone().into_boxed_slice(),
                 icase: *icase,
@@ -406,16 +505,53 @@ impl Compiler {
     }
 
     /// `compile_quantifier_node`.
-    fn quant(&mut self, body: &Node, lower: u32, upper: Option<u32>, greedy: bool) {
-        let tlen = length(body);
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Oniguruma's one function over the quantifier shapes; kept whole to stay comparable"
+    )]
+    fn quant(&mut self, q: &Node) {
+        let Node::Quant {
+            body,
+            lower,
+            upper,
+            greedy,
+            head_exact,
+            next_head_exact,
+        } = q
+        else {
+            return;
+        };
+        let (lower, upper, greedy) = (*lower, *upper, *greedy);
+        let env = self.env;
+        let tlen = length(body, env);
         if tlen == 0 {
             return;
         }
-        let empty = min_byte_len(body) == 0;
         let lower_n = lower as usize;
         let infinite = upper.is_none();
-        if infinite && (lower <= 1 || tlen.saturating_mul(lower_n) <= QUANTIFIER_EXPAND_LIMIT_SIZE)
+        let expandable = lower <= 1 || tlen.saturating_mul(lower_n) <= QUANTIFIER_EXPAND_LIMIT_SIZE;
+        if let Node::Any { multiline } = **body
+            && greedy
+            && infinite
+            && expandable
         {
+            for _ in 0..lower {
+                self.tree(body);
+            }
+            self.ops.push(Op::AnyStar {
+                multiline,
+                peek: next_head_exact.as_deref().map(|s| s[0]),
+            });
+            return;
+        }
+        let empty = emptiness(body, upper, env);
+        // `BODY_MAY_BE_EMPTY_MEM` with `EMPTY_STATUS_CHECK`.
+        let memst = if empty && has_capture(body) {
+            self.memst.get(&node_id(q)).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        if infinite && expandable {
             // A long body repeated at least once is entered by a jump past
             // the loop's alternative rather than compiled twice.
             let into = if lower == 1 && tlen > QUANTIFIER_EXPAND_LIMIT_SIZE {
@@ -431,9 +567,16 @@ impl Compiler {
                 let top = self.here();
                 let push = self.hole();
                 let start = self.here();
-                self.body_with_check(body, empty);
+                self.body_with_check(body, empty, memst);
                 self.ops.push(Op::Jump(top));
-                self.ops[push] = Op::Push(self.here());
+                let out = self.here();
+                self.ops[push] = if let Some(h) = head_exact {
+                    Op::PushOrJumpExact1 { to: out, c: h[0] }
+                } else if let Some(h) = next_head_exact {
+                    Op::PushIfPeekNext { to: out, c: h[0] }
+                } else {
+                    Op::Push(out)
+                };
                 if let Some(j) = into {
                     self.ops[j] = Op::Jump(start);
                 }
@@ -441,7 +584,7 @@ impl Compiler {
                 // `OP_JUMP` P, L: body, P: `OP_PUSH` L.
                 let jump = self.hole();
                 let start = self.here();
-                self.body_with_check(body, empty);
+                self.body_with_check(body, empty, memst);
                 self.ops[jump] = Op::Jump(self.here());
                 self.ops.push(Op::Push(start));
                 if let Some(j) = into {
@@ -486,7 +629,7 @@ impl Compiler {
         self.repeats.push((lower, upper));
         let rep = self.hole();
         let start = self.here();
-        self.body_with_check(body, empty);
+        self.body_with_check(body, empty, memst);
         self.ops.push(Op::RepeatInc {
             id,
             greedy,
@@ -500,22 +643,52 @@ impl Compiler {
     }
 
     /// `compile_quant_body_with_empty_check`.
-    fn body_with_check(&mut self, body: &Node, empty: bool) {
+    fn body_with_check(&mut self, body: &Node, empty: bool, memst: u32) {
         if empty {
             let id = self.empty_checks;
             self.empty_checks += 1;
             self.ops.push(Op::EmptyCheckStart(id));
             self.tree(body);
-            self.ops.push(Op::EmptyCheckEnd(id));
+            self.ops.push(Op::EmptyCheckEnd { id, memst });
         } else {
             self.tree(body);
         }
     }
 }
 
+/// Whether a repeat's body can match nothing, so that an iteration needs
+/// an empty check (`qn->emptiness`, set by `tune_quant`).
+fn emptiness(body: &Node, upper: Option<u32>, env: &crate::opt::Env<'_>) -> bool {
+    upper != Some(0) && crate::opt::min_byte_len(body, env) == 0
+}
+
+/// The repeat inside `(?>…)` that compiles as a loop (`STRICT_REAL_REPEAT`):
+/// a greedy unbounded one of at most one required character or string.
+fn strict_real_repeat(body: &Node) -> Option<(&Node, u32)> {
+    match body {
+        Node::Quant {
+            body,
+            lower,
+            upper: None,
+            greedy: true,
+            ..
+        } if *lower <= 1 && is_strict_real_node(body) => Some((body, *lower)),
+        _ => None,
+    }
+}
+
+/// `is_strict_real_node`.
+fn is_strict_real_node(n: &Node) -> bool {
+    match n {
+        Node::Str { bytes, .. } => !bytes.is_empty(),
+        Node::Class(_) | Node::Word { .. } | Node::Any { .. } => true,
+        _ => false,
+    }
+}
+
 /// How many instructions `n` compiles to (`compile_length_tree`), which
 /// decides how a quantifier over it is compiled.
-fn length(n: &Node) -> usize {
+fn length(n: &Node, env: &crate::opt::Env<'_>) -> usize {
     match n {
         Node::Empty => 0,
         Node::Str { bytes, .. } => string_ops(bytes),
@@ -527,52 +700,70 @@ fn length(n: &Node) -> usize {
         | Node::BackrefCheck { .. }
         | Node::Keep
         | Node::Fail => 1,
-        Node::List(xs) => xs.iter().map(length).sum(),
+        Node::List(xs) => xs.iter().map(|x| length(x, env)).sum(),
         Node::Alt(xs) => {
             let n = xs.len();
-            xs.iter().map(length).sum::<usize>() + 2 * n.saturating_sub(1)
+            xs.iter().map(|x| length(x, env)).sum::<usize>() + 2 * n.saturating_sub(1)
         }
-        Node::Group(body) => length(body),
+        Node::Group(body) => length(body, env),
+        Node::Atomic(body) => match strict_real_repeat(body) {
+            Some((qb, lower)) => {
+                let tlen = length(qb, env);
+                tlen * lower as usize + 1 + tlen + 1 + 1
+            }
+            None => length(body, env) + 2,
+        },
         Node::Capture { body, .. }
-        | Node::Atomic(body)
         | Node::Look {
             not: false, body, ..
-        } => length(body) + 2,
+        } => length(body, env) + 2,
         Node::Look {
             not: true, body, ..
-        } => length(body) + 5,
+        } => length(body, env) + 5,
         Node::LookBehind {
             not: false, body, ..
-        } => length(body) + 3,
+        } => length(body, env) + 3,
         Node::LookBehind {
             not: true, body, ..
-        } => length(body) + 6,
+        } => length(body, env) + 6,
         Node::IfElse { cond, then, els } => {
-            length(cond) + then.as_deref().map_or(0, length) + els.as_deref().map_or(0, length) + 5
+            let len = |n: Option<&Node>| n.map_or(0, |n| length(n, env));
+            length(cond, env) + len(then.as_deref()) + len(els.as_deref()) + 5
         }
         Node::Quant {
             body,
             lower,
             upper,
             greedy,
-        } => quant_length(body, *lower, *upper, *greedy),
+            ..
+        } => quant_length(body, *lower, *upper, *greedy, env),
     }
 }
 
 /// `compile_length_quantifier_node`.
-fn quant_length(body: &Node, lower: u32, upper: Option<u32>, greedy: bool) -> usize {
-    let tlen = length(body);
+fn quant_length(
+    body: &Node,
+    lower: u32,
+    upper: Option<u32>,
+    greedy: bool,
+    env: &crate::opt::Env<'_>,
+) -> usize {
+    let tlen = length(body, env);
     if tlen == 0 {
         return 0;
     }
-    let mod_tlen = if min_byte_len(body) == 0 {
+    let lower_n = lower as usize;
+    let expandable = lower <= 1 || tlen.saturating_mul(lower_n) <= QUANTIFIER_EXPAND_LIMIT_SIZE;
+    if matches!(body, Node::Any { .. }) && greedy && upper.is_none() && expandable {
+        return 1 + tlen * lower_n;
+    }
+    let mod_tlen = if emptiness(body, upper, env) {
         tlen + 2
     } else {
         tlen
     };
-    let lower_n = lower as usize;
     match upper {
-        None if lower <= 1 || tlen.saturating_mul(lower_n) <= QUANTIFIER_EXPAND_LIMIT_SIZE => {
+        None if expandable => {
             let head = if lower == 1 && tlen > QUANTIFIER_EXPAND_LIMIT_SIZE {
                 1
             } else {
@@ -608,23 +799,4 @@ fn string_ops(b: &[u8]) -> usize {
         i += l;
     }
     n
-}
-
-/// The fewest bytes `n` can match (`node_min_byte_len`).
-pub fn min_byte_len(n: &Node) -> usize {
-    match n {
-        Node::Str { bytes, .. } => bytes.len(),
-        Node::Class(_) | Node::Word { .. } | Node::Any { .. } => 1,
-        Node::List(xs) => xs.iter().map(min_byte_len).sum(),
-        Node::Alt(xs) => xs.iter().map(min_byte_len).min().unwrap_or(0),
-        Node::Capture { body, .. } | Node::Group(body) | Node::Atomic(body) => min_byte_len(body),
-        Node::Quant { body, lower, .. } => min_byte_len(body).saturating_mul(*lower as usize),
-        Node::IfElse { cond, then, els } => {
-            let a = min_byte_len(cond) + then.as_deref().map_or(0, min_byte_len);
-            let b = els.as_deref().map_or(0, min_byte_len);
-            a.min(b)
-        }
-        // A backreference's group can match nothing.
-        _ => 0,
-    }
 }

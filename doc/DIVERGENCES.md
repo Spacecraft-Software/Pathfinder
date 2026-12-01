@@ -50,17 +50,6 @@ rather than answering differently.
   next alternative: `[label $o | .[] as [$a] ?// $a | if $a == 1 then break $o
   else $a end]` on `[[1],2]` is `[[1],2]` in jq and `[]` here.
 
-## Regular expressions
-
-- **The retry limit.** Oniguruma gives up a match after 10 000 000 steps of
-  its own (`retry-limit-in-match over`); `pathfinder-regex` counts its
-  backtracks instead, and of Oniguruma's search optimisation it has only the
-  required-literal check (TODO T-044). A pattern that backtracks without end
-  on its text, such as `.{0,9}{0,9}.++++.*`, therefore can fail here where jq
-  answers, or answer after seconds where jq rules the text out at once
-  (`.{4}{3,}{3}?+…` on a text too short for it). Found by fuzzing; both give
-  the same answer on the rest of what was found.
-
 ## Numbers
 
 - **Comparing literals beyond a double's range.** jq compares two number
