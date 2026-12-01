@@ -142,7 +142,7 @@ pub fn exp2(x: f64) -> f64 {
                 return uflow(false);
             }
         }
-        if 2 * u64_of(x) > 2 * u64_of(928.0) {
+        if (u64_of(x) << 1) > (u64_of(928.0) << 1) {
             abstop = 0;
         }
     }

@@ -154,7 +154,7 @@ fn checkint(iy: u64) -> i32 {
 
 /// `zeroinfnan`.
 fn zeroinfnan(i: u64) -> bool {
-    (2 * i).wrapping_sub(1) >= 2 * u64_of(f64::INFINITY) - 1
+    (i << 1).wrapping_sub(1) >= (u64_of(f64::INFINITY) << 1) - 1
 }
 
 /// `__pow`. A signaling NaN cannot reach it from jq, so
@@ -169,19 +169,20 @@ pub fn pow<const FMA: bool>(x: f64, y: f64) -> f64 {
         || (topy & 0x7ff).wrapping_sub(0x3be) >= 0x43e - 0x3be
     {
         if zeroinfnan(iy) {
-            if 2 * iy == 0 {
+            if (iy << 1) == 0 {
                 return 1.0;
             }
             if ix == u64_of(1.0) {
                 return 1.0;
             }
-            if 2 * ix > 2 * u64_of(f64::INFINITY) || 2 * iy > 2 * u64_of(f64::INFINITY) {
+            if (ix << 1) > (u64_of(f64::INFINITY) << 1) || (iy << 1) > (u64_of(f64::INFINITY) << 1)
+            {
                 return x + y;
             }
-            if 2 * ix == 2 * u64_of(1.0) {
+            if (ix << 1) == (u64_of(1.0) << 1) {
                 return 1.0;
             }
-            if (2 * ix < 2 * u64_of(1.0)) == (iy >> 63 == 0) {
+            if ((ix << 1) < (u64_of(1.0) << 1)) == (iy >> 63 == 0) {
                 return 0.0;
             }
             return y * y;
@@ -192,7 +193,7 @@ pub fn pow<const FMA: bool>(x: f64, y: f64) -> f64 {
                 x2 = -x2;
                 sign_bias = 1;
             }
-            if 2 * ix == 0 && iy >> 63 != 0 {
+            if (ix << 1) == 0 && iy >> 63 != 0 {
                 return divzero(sign_bias != 0);
             }
             return if iy >> 63 != 0 { 1.0 / x2 } else { x2 };

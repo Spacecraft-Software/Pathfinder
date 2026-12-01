@@ -1183,6 +1183,27 @@ static NATIVE_CASES: &[Case] = &[
              [pow(0.4324196546984911; 79), pow(-5.527504502975442; -1), pow(15; -25.25)]",
         ],
     ),
+    // IBM's `acos` for 0.96875 <= |x| < 1: both arms compute `(y + cc) * p`,
+    // GCC hoists it above the sign test, and it is fused in neither.
+    c(
+        "null",
+        &[
+            "-nc",
+            "[(0.9707939023124269, -0.9707939023124269, 0.99, -0.975) | acos, asin]",
+        ],
+    ),
+    // Negative arguments, whose sign glibc drops by doubling the bits as an
+    // unsigned integer and letting it wrap: a debug build once panicked
+    // there (`exp2` below -928, the engine fuzzer, M24).
+    c(
+        "null",
+        &[
+            "-nc",
+            "[(-1000, -950, -1075.5, -1e300, -929.5) | exp2], \
+             [pow(-0; -1), pow(-0; 3), pow(-1; infinite), pow(-2; -infinite), \
+             pow(-0.5; -infinite), pow(-0; -0), pow(-infinite; 2), pow(-3; nan)]",
+        ],
+    ),
     // --- jq's `input` past the last input raises "break" (M23) ---
     c("1", &["-c", "., (try input catch .)"]),
     c("1 2", &["-c", "[., input, (try input catch .)]"]),

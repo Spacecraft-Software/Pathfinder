@@ -144,13 +144,16 @@ pub fn acos<const FMA: bool>(x: f64) -> f64 {
         let y = mla::<FMA>(-T27, c, mla::<FMA>(T27, c, c));
         let cc = mla::<FMA>(-y, y, z) / mla::<FMA>(c, h, y);
         let p = poly_f::<FMA>(z) * z;
+        // Both arms compute `(y + cc) * p`: GCC hoists it above the test,
+        // and a product used in two blocks is fused in neither.
+        let pc = p * (y + cc);
         if m < 0 {
-            let cor = mla::<FMA>(-(y + cc), p, HP1 - cc);
+            let cor = (HP1 - cc) - pc;
             let res1 = HP0 - y;
             let res = res1 + cor;
             return res + res;
         }
-        let cor = mla::<FMA>(p, y + cc, cc);
+        let cor = cc + pc;
         let res = y + cor;
         return res + res;
     }
