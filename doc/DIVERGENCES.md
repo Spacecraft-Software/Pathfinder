@@ -133,30 +133,57 @@ missing name. If you need them, define them in your filter.
 
 ## Performance
 
-Not a divergence, but recorded with them (PLAN P-079). Measured 2026-10-31
-on the dev host with `hyperfine -N -w 1 -r 5`, mean wall time, the three
-binaries interleaved in one session: jq 1.8.1's release binary, Pathfinder
-0.2.0 (`cargo build --release`), and a stock jaq 3.1.2 for reference. Inputs:
-a 30 MB document of 100 000 objects (`doc`), the same as 30 MB of JSON lines
-(`lines`), a 4 MB document (`small`), 100 000 short strings, and a 120 KB
-text.
+Not a divergence, but recorded with them (PLAN P-079). Measured 2026-12-02
+on the dev host (Intel Core i7-8665U, a laptop) with `hyperfine -N -w 1
+-r 5`, mean wall time, the three binaries run in turn on each case: jq
+1.8.1's release binary, Pathfinder 0.2.0 (`893e1b9`, `cargo build
+--release`), and a stock jaq 3.1.2 for reference. Inputs: a 30 MB document
+of 100 000 objects (`doc`), the same as 30 MB of JSON lines (`lines`) and a
+4 MB document (`small`), all from `bench/gen`; 100 000 short strings, half
+of them a word and a number; and a 120 KB text of common words. Every
+Pathfinder output was byte-identical to jq's; a † marks a jaq output that
+was not.
 
 | Workload | jq 1.8.1 | Pathfinder | jaq 3.1.2 |
 |---|---:|---:|---:|
-| `-c .` on `doc` | 1731 ms | 945 ms | 928 ms |
-| `select(.active) \| .id` on `lines` | 816 ms | 704 ms | 752 ms |
-| `reduce range(3000000) as $i (0; . + $i)` | 935 ms | 835 ms | 968 ms |
-| `.items \| group_by(.user)` on `small` | 185 ms | 78 ms | 80 ms |
-| `.items[].score \|= . * 2` on `small` | 228 ms | 64 ms | 67 ms |
-| `[.[] \| select(test("^[a-z]+[0-9]+$"))]` on the strings | 586 ms | 668 ms | 662 ms |
-| `gsub("a"; "b")` on the text | 9766 ms | 124 ms | 1303 ms |
-| `[range(300000) \| todate]` | 385 ms | 368 ms | 89 ms |
+| `-c .` on `doc` | 1582 ms | 1069 ms | 946 ms |
+| `select(.active) \| .id` on `lines` | 680 ms | 830 ms | 746 ms |
+| `reduce range(3000000) as $i (0; . + $i)` | 805 ms | 720 ms | 807 ms |
+| `.items \| group_by(.user)` on `small` | 259 ms | 171 ms | 154 ms |
+| `.items[].score \|= . * 2` on `small` | 288 ms | 146 ms | 127 ms † |
+| `[.[] \| select(test("^[a-z]+[0-9]+$"))]` on the strings | 473 ms | 725 ms | 538 ms |
+| `[.[] \| match("[a-z]+[0-9]{2}"; "g")] \| length` on the strings | 442 ms | 458 ms | 411 ms |
+| `gsub("a"; "b")` on the text | 25 026 ms | 326 ms | 589 ms |
+| `[range(300000) \| todate]` | 508 ms | 348 ms | 108 ms |
+| `[range(1; 1000001) \| sin + log + pow(.; 0.5)] \| add` | 954 ms | 1070 ms | 1058 ms |
+| `reduce range(300) as $_ ([range(100000)]; .[0,1] \|= 1) \| length` | 127 ms | 236 ms | 280 ms |
+| a `capture` giving up after 10 000 000 backtracks | 508 ms | 930 ms | 2 ms † |
 | `-n 1` (process start) | 1 ms | 2 ms | 2 ms |
 
-Pathfinder is as fast as jq or faster everywhere but `test` over many short
-strings (14% slower; not yet profiled) and process start-up
-(about 1 ms, the engine's definitions compiled on each run). jq's global
-regex filters are quadratic (its `f_match` counts every offset from the
-start of the string); Pathfinder's give the same answers in linear time.
-jaq's faster `todate` is not jq's: it formats with `jiff`, which Pathfinder
-replaced with glibc's code to answer as jq does.
+Pathfinder is faster than jq on reading and printing a document, on
+`reduce`, sorting and grouping, updates of one path, global regex
+substitution and `todate`, and slower on these:
+
+- **`test` and `match` over many short strings** (1.53× and 1.04× jq):
+  the engine compiles the pattern on every call, as jq does, and Oniguruma's
+  optimizer (T-087) made compiling dearer. PR #27 keeps compiled patterns
+  and makes compiling leaner (438 ms and 215 ms, both faster than jq); it
+  changes the engine, so it waits for its own 24 h fuzz run and 0.2.1.
+- **Reading 30 MB of JSON lines** (1.22×). An A/B run on the same session
+  measured 0.2.0 and October's build alike (917 ms both); jq's figure
+  moves between sessions on this host (816 ms on 2026-10-31).
+- **An update of several paths, repeated** (1.86×): each update copies the
+  array once, as jq's `_modify` does, and finds its paths before writing
+  them (T-086). It used 3.4 GB here before T-086.
+- **A search that gives up at the retry limit** (1.83×): each of the
+  10 000 000 backtracks costs more than in Oniguruma's C. jaq has no retry
+  limit and answers otherwise.
+- **The math builtins** (1.12×): glibc's libm transcribed (P-082), in
+  Rust rather than glibc's C.
+- **Process start** (about 1 ms more): the engine's definitions are
+  compiled on each run.
+
+jq's global regex filters are quadratic (its `f_match` counts every offset
+from the start of the string); Pathfinder's give the same answers in
+linear time. jaq's faster `todate` is not jq's: it formats with `jiff`,
+which Pathfinder replaced with glibc's code to answer as jq does.
