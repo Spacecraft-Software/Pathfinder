@@ -1043,7 +1043,7 @@ where
             alloc::string::String::from_utf8_lossy(&e.message())
         ))
     };
-    let compiled = pathfinder_regex::Regex::new(re_bytes, flags.options).map_err(failure)?;
+    let compiled = regex::compiled(re_bytes, flags.options).map_err(failure)?;
     let found = regex::matches(input, &compiled, &flags, test).map_err(failure)?;
     if test {
         return Ok(D::V::from(!found.is_empty()));

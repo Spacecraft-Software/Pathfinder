@@ -345,10 +345,10 @@ fn exact_search(text: &[u8], e: &[u8], from: usize, range: usize) -> Option<usiz
 
 /// The first character at or after `from`, before `range`, whose first
 /// byte is in the map (`map_search`).
-fn map_search(text: &[u8], map: &[bool; 256], from: usize, range: usize) -> Option<usize> {
+fn map_search(text: &[u8], map: &opt::ByteSet, from: usize, range: usize) -> Option<usize> {
     let mut s = from;
     while s < range {
-        if map[usize::from(text[s])] {
+        if map.has(text[s]) {
             return Some(s);
         }
         s += enc::len(text, s);
