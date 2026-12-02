@@ -62,7 +62,55 @@ pub enum Find {
     /// `OPTIMIZE_STR_FAST`: an exact string.
     Exact(Box<[u8]>),
     /// `OPTIMIZE_MAP`: a set of first bytes.
-    Map(Box<[bool; 256]>),
+    Map(ByteSet),
+}
+
+/// A set of bytes (`UChar map[CHAR_MAP_SIZE]`), as bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ByteSet([u64; 4]);
+
+impl ByteSet {
+    /// Whether `b` is in the set.
+    pub const fn has(&self, b: u8) -> bool {
+        self.0[(b >> 6) as usize] & (1 << (b & 63)) != 0
+    }
+
+    fn insert(&mut self, b: u8) {
+        self.0[usize::from(b >> 6)] |= 1 << (b & 63);
+    }
+
+    /// The bytes in the set, in order.
+    fn bytes(self) -> impl Iterator<Item = u8> {
+        (0..=255u8).filter(move |&b| self.has(b))
+    }
+}
+
+/// The string the optimizer keeps, at most `OPT_EXACT_MAXLEN` bytes, held
+/// inline so that copying a node's information allocates nothing.
+#[derive(Clone, Copy, Debug, Default)]
+struct Exact {
+    len: u8,
+    buf: [u8; OPT_EXACT_MAXLEN],
+}
+
+impl std::ops::Deref for Exact {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.buf[..usize::from(self.len)]
+    }
+}
+
+impl Exact {
+    /// Appends `b`; the caller keeps the total within `OPT_EXACT_MAXLEN`.
+    fn extend_from_slice(&mut self, b: &[u8]) {
+        let at = usize::from(self.len);
+        self.buf[at..at + b.len()].copy_from_slice(b);
+        self.len += u8::try_from(b.len()).unwrap_or(0);
+    }
+
+    fn truncate(&mut self, n: usize) {
+        self.len = self.len.min(u8::try_from(n).unwrap_or(u8::MAX));
+    }
 }
 
 /// The search side of a compiled pattern (the `regex_t` fields
@@ -171,7 +219,7 @@ struct OptStr {
     mm: Mml,
     anc: Anc,
     reach_end: bool,
-    s: Vec<u8>,
+    s: Exact,
 }
 
 impl OptStr {
@@ -337,30 +385,19 @@ fn select_opt_exact(now: &mut OptStr, alt: &OptStr) {
 }
 
 /// `OptMap`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct OptMap {
     mm: Mml,
     anc: Anc,
     value: i32,
-    map: [bool; 256],
-}
-
-impl Default for OptMap {
-    fn default() -> Self {
-        Self {
-            mm: Mml::default(),
-            anc: Anc::default(),
-            value: 0,
-            map: [false; 256],
-        }
-    }
+    map: ByteSet,
 }
 
 impl OptMap {
     /// `add_char_opt_map`.
     fn add(&mut self, c: u8) {
-        if !self.map[usize::from(c)] {
-            self.map[usize::from(c)] = true;
+        if !self.map.has(c) {
+            self.map.insert(c);
             self.value += map_position_value(c);
         }
     }
@@ -372,13 +409,13 @@ impl OptMap {
             return;
         }
         if self.value == 0 {
-            *self = alt.clone();
+            *self = *alt;
             return;
         }
         let vn = Z / self.value;
         let va = Z / alt.value;
         if comp_distance_value(self.mm, alt.mm, vn, va) > 0 {
-            *self = alt.clone();
+            *self = *alt;
         }
     }
 
@@ -392,16 +429,10 @@ impl OptMap {
             return;
         }
         self.mm.alt_merge(add.mm);
-        let mut val = 0;
-        for i in 0..=255u8 {
-            if add.map[usize::from(i)] {
-                self.map[usize::from(i)] = true;
-            }
-            if self.map[usize::from(i)] {
-                val += map_position_value(i);
-            }
+        for (w, a) in self.map.0.iter_mut().zip(add.map.0) {
+            *w |= a;
         }
-        self.value = val;
+        self.value = self.map.bytes().map(map_position_value).sum();
         self.anc.alt_merge(add.anc);
     }
 }
@@ -690,9 +721,13 @@ fn optimize(n: &Node, env: &Env<'_>, mm: Mml) -> OptNode {
             if class_is_wide(cc) {
                 opt.len = Mml::new(1, MBC_MAXLEN);
             } else {
-                for i in 0..=255u8 {
-                    if cc.bit(u32::from(i)) {
-                        opt.map.add(i);
+                // The class's bytes, by its set bits.
+                for (k, &word) in (0u8..).zip(cc.bits.iter()) {
+                    let mut w = word;
+                    while w != 0 {
+                        let bit = u8::try_from(w.trailing_zeros()).unwrap_or(0);
+                        opt.map.add(k * 64 + bit);
+                        w &= w - 1;
                     }
                 }
                 opt.len = Mml::new(1, 1);
@@ -847,7 +882,7 @@ pub fn info(root: &Node, env: &Env<'_>) -> Info {
     };
     if use_map {
         // `set_optimize_map`.
-        info.find = Find::Map(Box::new(opt.map.map));
+        info.find = Find::Map(opt.map.map);
         info.dist_min = opt.map.mm.min;
         info.dist_max = opt.map.mm.max;
         if info.dist_min != INFINITE {
@@ -862,7 +897,7 @@ pub fn info(root: &Node, env: &Env<'_>) -> Info {
         if info.dist_min != INFINITE {
             info.threshold_len = distance_add(info.dist_min, byte_len(sb.s.len()));
         }
-        info.find = Find::Exact(sb.s.clone().into_boxed_slice());
+        info.find = Find::Exact(Box::from(&*sb.s));
         info.sub_anchor |= sb.anc.left & BEGIN_LINE;
         info.sub_anchor |= sb.anc.right & END_LINE;
     } else if opt.sb.s.is_empty() && opt.sm.s.is_empty() {
