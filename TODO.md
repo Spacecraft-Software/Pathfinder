@@ -73,7 +73,7 @@ one does, its Unicode tables generated from Oniguruma's data files.
 - [x] T-041 (P-072) jq's `f_match` in the engine as `_match_impl/3`: flags as Oniguruma options (`m` lets `.` match a newline, `l` finds the longest, `n` finds no empty match), offsets in code points, the step past an empty match; jq 1.8.1's definitions of `match`, `test`, `capture`, `scan`, `splits`, `split`, `sub`, `gsub`
 - [x] T-042 (P-072) The shim's regex repairs off on the native engine; `regex-bites` removed from the engine crates
 - [x] T-043 (P-071) jq's `onig.test` and `manonig.test` at 100% on the native engine, a probe corpus measured against jq 1.8.1 in the differential suite, and a benchmark against the engine it replaces
-- [ ] T-044 (P-071) What `pathfinder-regex` rejects or approximates where jq's Oniguruma does more: subexpression calls (`\g<n>`, `(?&name)`, `(?R)`), the absent operator `(?~…)` and callouts (`(*FAIL)`, `(?{…})`) are refused with an error of Pathfinder's own; a backreference's nest level (`\k<n+1>`) matters only with calls (optional); the capture-aware empty check and the retry limit are Oniguruma's since T-087
+- [ ] T-044 (P-071) What `pathfinder-regex` rejects or approximates where jq's Oniguruma does more: subexpression calls (`\g<n>`, `(?&name)`, `(?R)`), the absent operator `(?~…)` and callouts (`(*FAIL)`, `(?{…})`) are refused with an error of Pathfinder's own; a backreference's nest level (`\k<n+1>`) matters only with calls; the capture-aware empty check and the retry limit are Oniguruma's since T-087 (optional)
 
 ## M23 — Numbers and the remaining gaps
 
