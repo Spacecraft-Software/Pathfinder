@@ -84,4 +84,4 @@ the same change.
 - [x] P-079 24 h of fuzzing clean; benchmarks recorded in `doc/DIVERGENCES.md`
 - [x] P-082 jq's math builtins answer as its release binary's do: glibc 2.39's libm in Rust, with glibc's FMA dispatch on x86-64, and jq's C glue (`crates/pathfinder-libm`)
 - [x] P-080 README, AGENTS.md, SKILL.md, the Texinfo manual and `DIVERGENCES.md` describe the engine
-- [ ] P-081 Bravais switched to the native engine; version 0.2.0
+- [x] P-081 Bravais switched to the native engine; version 0.2.0
