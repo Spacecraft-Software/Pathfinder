@@ -3,7 +3,7 @@ macro_rules! math {
     ($f: ident, $domain: expr, $codomain: expr) => {
         #[allow(clippy::redundant_closure_call)]
         (stringify!($f), v(0), |cv| {
-            bome((|| Ok($codomain(libm::$f($domain(&cv.1)?))))())
+            bome((|| Ok($codomain(pathfinder_libm::$f($domain(&cv.1)?))))())
         })
     };
     // Build a 2-ary filter that ignores '.' from a 2-ary math function.
@@ -12,7 +12,7 @@ macro_rules! math {
             bome((|| {
                 let y = cv.0.pop_var();
                 let x = cv.0.pop_var();
-                Ok($codomain(libm::$f($domain1(&x)?, $domain2(&y)?)))
+                Ok($codomain(pathfinder_libm::$f($domain1(&x)?, $domain2(&y)?)))
             })())
         })
     };
@@ -23,7 +23,7 @@ macro_rules! math {
                 let z = cv.0.pop_var();
                 let y = cv.0.pop_var();
                 let x = cv.0.pop_var();
-                Ok($codomain(libm::$f(
+                Ok($codomain(pathfinder_libm::$f(
                     $domain1(&x)?,
                     $domain2(&y)?,
                     $domain3(&z)?,
@@ -39,13 +39,6 @@ pub(crate) use math;
 macro_rules! f_f {
     ($f: ident) => {
         crate::math::math!($f, D::V::try_as_f64, D::V::from)
-    };
-}
-
-/// Build a filter from float to int
-macro_rules! f_i {
-    ($f: ident) => {
-        crate::math::math!($f, D::V::try_as_f64, |x| D::V::from(x as isize))
     };
 }
 
@@ -94,6 +87,13 @@ macro_rules! fi_f {
     };
 }
 
+/// Pathfinder (T-080): build a filter from (float, long) to float
+macro_rules! fl_f {
+    ($f: ident) => {
+        crate::math::math!($f, D::V::try_as_f64, D::V::try_as_c_long, D::V::from)
+    };
+}
+
 /// Build a filter from (float, float, float) to float
 macro_rules! fff_f {
     ($f: ident) => {
@@ -110,8 +110,8 @@ macro_rules! fff_f {
 pub(crate) use f_f;
 pub(crate) use f_ff;
 pub(crate) use f_fi;
-pub(crate) use f_i;
 pub(crate) use ff_f;
 pub(crate) use fff_f;
 pub(crate) use fi_f;
+pub(crate) use fl_f;
 pub(crate) use if_f;

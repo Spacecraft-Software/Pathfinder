@@ -113,8 +113,10 @@ fn index_update() {
     give(json!({"a": 1, "b": 2}), ".a += 1", json!({"a": 2, "b": 2}));
 
     give(json!([0, 1, 2]), ".[1] |= .+2", json!([0, 3, 2]));
-    give(json!([0, 1, 2]), ".[-1,-1] |= {}[]", json!([0]));
-    give(json!([0, 1, 2]), ".[ 0, 0] |= {}[]", json!([2]));
+    // Pathfinder: jq 1.8.1 deletes the paths of several together, at the
+    // end, so a path given twice is deleted once (jaq: `[0]` and `[2]`).
+    give(json!([0, 1, 2]), ".[-1,-1] |= {}[]", json!([0, 1]));
+    give(json!([0, 1, 2]), ".[ 0, 0] |= {}[]", json!([1, 2]));
 
     /* TODO: reenable these tests
     use Error::IndexOutOfBounds as Oob;

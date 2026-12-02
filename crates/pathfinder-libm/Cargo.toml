@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>
+# SPDX-License-Identifier: GPL-3.0-or-later OR MIT
+
+[package]
+name = "pathfinder-libm"
+version = "0.1.0"
+authors = ["Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>"]
+edition = "2024"
+license = "LGPL-2.1-or-later AND SunPro AND (GPL-3.0-or-later OR MIT)"
+readme = "../../README.md"
+description = "The math functions of glibc 2.39's libm, as jq 1.8.1's release binary computes them"
+repository = "https://github.com/Spacecraft-Software/Pathfinder"
+keywords = ["math", "libm", "glibc", "jq"]
+categories = ["mathematics"]
+rust-version = "1.88"
+publish = false
+
+# No dependencies: the tables are glibc's own (`src/tables.rs`, written by
+# `tools/glibc-libm-tables.py`), and processor detection is std's.
+[dependencies]
+
+[lints]
+workspace = true

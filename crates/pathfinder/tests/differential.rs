@@ -176,6 +176,25 @@ static CASES: &[Case] = &[
     c(r#"{"a":null}"#, &["-c", ".a.b |= 5"]),
     c(r#"{"a":[1]}"#, &["-c", ".a[] += 1"]),
     c("[1,2,3]", &["-c", ".[1,2] |= empty"]),
+    // Several paths from a subscript with no comma: jq deletes them together,
+    // at the end (the engine deleted `.[0]` first and shifted `.[1]`, M24).
+    c(
+        "[1,2,3]",
+        &[
+            "-c",
+            "(.[range(2)] |= empty), ([.] | .[0][range(2)] |= empty), \
+             (.[range(2)] += 10), ({} | .a[range(2)] |= empty)",
+        ],
+    ),
+    c(
+        "[1,2,3,4]",
+        &[
+            "-c",
+            "((.[0], .[2]) |= empty), ((.[0], .[0]) |= empty), ([[1,2],[3]] \
+             | (.[0][0], .[1][0]) |= empty), ({\"a\":[1,2,3]} | (.a[0], .a) |= empty), \
+             (null | (.a, .b) //= 3)",
+        ],
+    ),
     c(r#"[{"v":1},{"w":{}}]"#, &["-c", "map(.w.x = 1)"]),
     c(r#"{"a":1}"#, &["-c", ".b //= 7"]),
     c(r#"{"a":1}"#, &["-c", "try (.a.b = 1) catch ."]),
@@ -1134,6 +1153,76 @@ static NATIVE_CASES: &[Case] = &[
     // went (P-078): `"a" * 0` and an object indexed with a number.
     c("null", &["-nc", r#""a"*0"#]),
     c(r#"{"a":1}"#, &["-c", "try .[3] catch ."]),
+    // --- jq's math builtins are glibc 2.39's libm (P-082) ---
+    // `gamma` is `lgamma`; the rounding functions answer doubles (`-0`,
+    // `1e+70`); `nearbyint` and `rint` round half to even.
+    c(
+        "null",
+        &[
+            "-nc",
+            "[(-12, -0.5, 41.5, -27.3, 5.087198115472447) | gamma, lgamma, lgamma_r, tgamma], \
+             [(-0.4, -1e70, 2.5, -342.5, 0.5) | floor, ceil, round, trunc, rint, nearbyint]",
+        ],
+    ),
+    // The C glue: `significand`, `logb`, `frexp` and `modf` at the edges,
+    // `scalb` past an int, `scalbln` with a `long` past range, `ldexp` with
+    // an `int`, and the zeros of `fmax`, `fmin`, `remainder` and `drem`.
+    c(
+        "null",
+        &[
+            "-nc",
+            "(1 / -infinite) as $m | [(0, $m, 12, infinite, nan, 5e-324, -3.7099e-319) \
+             | significand, logb, frexp, modf], \
+             [scalb(2.2250738585072014e-308; 1073, 1.5, -infinite), \
+              scalbln(-0.5; 2.4e14, -1e300), ldexp(3; 1e10, 2.5)], \
+             [fmax($m; 0), fmax(0; $m), fmin($m; 0), fmin(0; $m), fmax(1; nan)], \
+             [remainder(-1.1897725280489903e-263; 2.2250738585072014e-308), \
+              drem(-1.1897725280489903e-263; 2.2250738585072014e-308), \
+              remainder(4.561917419637368e-281; 5e-324), drem(5; 3), remainder(7; 2)]",
+        ],
+    ),
+    // A double prints with dtoa's tie: of two shortest spellings equally
+    // near, the even last digit.
+    c(
+        "null",
+        &[
+            "-nc",
+            "[776279296613980.25, 10040621630784.5625, -0.073612213134765625, 1.5, 2.5e-5] \
+             | map(. + 0)",
+        ],
+    ),
+    // Values through Arm's `exp`, `log` and `pow`, and fdlibm's `expm1` and
+    // `log1p`, where glibc's FMA and SSE2 builds can differ in the last bit.
+    c(
+        "null",
+        &[
+            "-nc",
+            "[(83.5, -4.712389417140226, 45.55309323846443, 0.3291828471748901) \
+             | exp, exp2, exp10, log, log2, expm1, log1p], \
+             [pow(0.4324196546984911; 79), pow(-5.527504502975442; -1), pow(15; -25.25)]",
+        ],
+    ),
+    // IBM's `acos` for 0.96875 <= |x| < 1: both arms compute `(y + cc) * p`,
+    // GCC hoists it above the sign test, and it is fused in neither.
+    c(
+        "null",
+        &[
+            "-nc",
+            "[(0.9707939023124269, -0.9707939023124269, 0.99, -0.975) | acos, asin]",
+        ],
+    ),
+    // Negative arguments, whose sign glibc drops by doubling the bits as an
+    // unsigned integer and letting it wrap: a debug build once panicked
+    // there (`exp2` below -928, the engine fuzzer, M24).
+    c(
+        "null",
+        &[
+            "-nc",
+            "[(-1000, -950, -1075.5, -1e300, -929.5) | exp2], \
+             [pow(-0; -1), pow(-0; 3), pow(-1; infinite), pow(-2; -infinite), \
+             pow(-0.5; -infinite), pow(-0; -0), pow(-infinite; 2), pow(-3; nan)]",
+        ],
+    ),
     // --- jq's `input` past the last input raises "break" (M23) ---
     c("1", &["-c", "., (try input catch .)"]),
     c("1 2", &["-c", "[., input, (try input catch .)]"]),
@@ -2397,6 +2486,34 @@ static NATIVE_CASES: &[Case] = &[
     c(r#""aaa""#, &["-c", r#"[match("a";"gl")|.offset]"#]),
     c(r#""aaab""#, &["-c", r#"[match("a";"gl")|.offset]"#]),
     c(r#""abab""#, &["-c", r#"[match("(?=.*b)a";"gl")|.offset]"#]),
+    // Where Oniguruma gives up (`retry-limit-in-match over`, 10 000 000
+    // backtracks from one start) depends on its instruction shapes, the
+    // starts its search tries, and its empty checks: the engine fuzzer's
+    // finds (M24, T-087). Here jq answers `{}` on the second text and gives
+    // up on the first; on the repeated pattern it gives up.
+    c(
+        "null",
+        &[
+            "-c",
+            r#"["IM='+\u0081\u0081\u0081P\u0081\u0081\u0081\u0081JJJJK¸5JJJJ¾¾¾)s)se", "44444444444[.]e", "{a{a{a{" | try capture(".]+^]{{{{.{L,18}{|.***{7}*{{|") catch .]"#,
+        ],
+    ),
+    c(
+        r#""\u007f/b/wi|||Ttvb/||||c|{whi||\t[.[]th_.|.||zc|)+>*\\3] &/""#,
+        &[
+            "-c",
+            "try (capture(\"false*(?i)Ja\u{1d}*=-&?*|(\u{623}a=-#|t\\/b\\/wi|||Ttvb\\/||||c|{whi||\\t[.[]th_.|.||zc|)+>*\\\\3] &/\"*487)) catch .",
+        ],
+    ),
+    // Global matches at the end of a text (a search where its start and
+    // range meet), anchors, and `.*` at the head.
+    c(
+        "null",
+        &[
+            "-c",
+            r#"[("aaa", "ab\n", "", "a\nb\n") | [match("a*", "$", "^", "\\z", "\\Z", "b|", ".*", "(?<=a)", "\\Gb?"; "g") | [.offset, .length]]], ("xaxbxc" | gsub(""; "-")), ("a.b.c" | [scan("\\.?")])"#,
+        ],
+    ),
     // jq lowers Oniguruma's parse depth limit to 1024: 511 nested groups
     // compile, 512 do not, and a chain of quantifiers counts as deep.
     c(

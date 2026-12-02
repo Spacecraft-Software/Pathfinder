@@ -527,6 +527,7 @@ fn jq_float(x: f64) -> String {
     };
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     let decpt = exp.parse::<i32>().unwrap_or(0) + 1;
+    let (digits, decpt) = shortest_even(x, digits, decpt);
     let n = digits.len() as i32;
     let mut out = String::from(sign);
     if decpt <= -4 || decpt > n + 15 {
@@ -554,6 +555,72 @@ fn jq_float(x: f64) -> String {
         out.push_str(&digits[decpt as usize..]);
     }
     out
+}
+
+/// Pathfinder (T-079): of two shortest spellings equally near `x`, the
+/// one `dtoa` gives, whose last digit is even. Rust's shortest digits take
+/// the upper one (`776279296613980.25` is `…980.3`); jq's `…980.2`.
+///
+/// A tie is `x` exactly halfway between two `n`-digit decimals, so its
+/// exact expansion has `n + 1` digits ending in 5. The check costs one
+/// more formatting in the common case, and the exact expansion only when
+/// that one ends in 5.
+fn shortest_even(x: f64, digits: String, decpt: i32) -> (String, i32) {
+    let n = digits.len();
+    let last = digits.as_bytes()[n - 1];
+    if last % 2 == 0 || !x.is_finite() {
+        return (digits, decpt);
+    }
+    let digits_of = |s: String| -> String {
+        let m = s.split_once('e').map_or(s.as_str(), |(m, _)| m);
+        m.chars().filter(char::is_ascii_digit).collect()
+    };
+    // `n + 1` significant digits, rounded: a tie shows as a final 5.
+    let near = digits_of(alloc::format!("{:.*e}", n, x.abs()));
+    if near.len() != n + 1 || !near.ends_with('5') {
+        return (digits, decpt);
+    }
+    // The exact expansion of a double has at most 767 significant digits.
+    let exact = digits_of(alloc::format!("{:.800e}", x.abs()));
+    if exact[n + 1..].bytes().any(|b| b != b'0') || exact[..=n] != near {
+        return (digits, decpt);
+    }
+    // `x` is halfway: `digits` is one neighbour, the other is one unit in
+    // the last place below (`near` starts with `digits` less one) or above.
+    let lower = near[..n] != digits[..];
+    let mut other: Vec<u8> = digits.clone().into_bytes();
+    let mut i = n;
+    if lower {
+        // The last digit is odd, so there is no borrow.
+        other[n - 1] -= 1;
+    } else {
+        loop {
+            i -= 1;
+            if other[i] == b'9' {
+                other[i] = b'0';
+                if i == 0 {
+                    other.insert(0, b'1');
+                    break;
+                }
+            } else {
+                other[i] += 1;
+                break;
+            }
+        }
+    }
+    let carried = other.len() > n;
+    let decpt2 = if carried { decpt + 1 } else { decpt };
+    while other.len() > 1 && other.last() == Some(&b'0') {
+        other.pop();
+    }
+    let other = String::from_utf8(other).unwrap_or_default();
+    // Only a spelling that reads back as `x` is a candidate.
+    let back = alloc::format!("{}e{}", other, decpt2 - other.len() as i32);
+    if back.parse::<f64>().ok() == Some(x.abs()) {
+        (other, decpt2)
+    } else {
+        (digits, decpt)
+    }
 }
 
 /// Whether the literal `n` is a zero (`0.0`, `0E+10`).

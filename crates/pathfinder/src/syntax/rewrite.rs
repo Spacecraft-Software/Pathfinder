@@ -5,26 +5,9 @@
 //!
 //! # Assignment
 //!
-//! jaq does not create missing containers when assigning through them:
-//! `null | .a.b = 1` errors where jq returns `{"a":{"b":1}}`. The operators are
-//! syntax, so no definition can shadow them — but jq itself compiles them into
-//! calls to two builtins, and those can be supplied. Following jq 1.8.1's
-//! `src/parser.y`:
-//!
-//! | jq writes | jq compiles to |
-//! |---|---|
-//! | `L = R` | `_assign(L; R)` |
-//! | `L \|= R` | `_modify(L; R)` |
-//! | `L op= R` | `R as $t \| _modify(L; . op $t)` |
-//! | `L //= R` | `R as $t \| _modify(L; . // $t)` |
-//!
-//! Transcribing those definitions is correct but quadratic under jaq (jq's
-//! `_modify` updates in place through a private variable jaq has no
-//! equivalent of). So Pathfinder prepares the target instead — creating
-//! missing containers, raising jq's error for a wrong-typed one — and then lets
-//! jaq's own operator run, which agrees with jq once the containers exist. A
-//! target with an explicit comma still goes through `_pf_modify`, and
-//! `L |= empty` is `del(L)`, as in jq 1.7+.
+//! The engine updates as jq does (M20), an update of several paths included,
+//! whose deletions it defers to the end as jq's `_modify` does (M24): no
+//! assignment is rewritten.
 //!
 //! # Deletion
 //!
@@ -77,16 +60,13 @@ pub const NO_REWRITE_ENV: &str = "PATHFINDER_NO_REWRITE";
 
 /// Which of jq's behaviours the rewriter supplies.
 ///
-/// The engine has jq's semantics itself (M20); what is left is jq's deferred
-/// deletion in an update of several paths, which the engine's update does
-/// not do, and the syntax jaq's parser reads otherwise or not at all, for
-/// the programs that parser still reads ([`Rewrites::syntax`]). `?//` is a
-/// transform, not a switch, and always taken.
+/// The engine has jq's semantics itself (M20), an update of several paths
+/// included (M24); what is left is the syntax jaq's parser reads otherwise
+/// or not at all, for the programs that parser still reads
+/// ([`Rewrites::syntax`]). `?//` is a transform, not a switch, and always
+/// taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rewrites {
-    /// An update of several paths (`(.a, .b) |= f`) deletes the paths `f`
-    /// yields nothing for together, at the end, as jq's `_modify` does.
-    pub comma_update: bool,
     /// jq's syntax jaq's parser reads otherwise or not at all: `.5`,
     /// `{$b: pattern}`, a compound `reduce`/`foreach` source, and
     /// `def f($a)` whose body calls `a`. On only when jaq's parser reads
@@ -129,11 +109,9 @@ fn worth_parsing(src: &str) -> bool {
             // A number written with a bare point, `.5`, `1.` or `1.e3`,
             // which jaq cannot read.
             Tok::Number => bare_point(&src[t.span.start..t.span.end]),
-            // An update (of several paths); `reduce`/`foreach` sources; `?//`
-            // alternatives and `{$b: pattern}` (a binding before `:`).
-            Tok::Op("|=" | "+=" | "-=" | "*=" | "/=" | "%=" | "//=" | "?//")
-            | Tok::Keyword(Kw::Reduce | Kw::Foreach)
-            | Tok::Binding(_) => true,
+            // `reduce`/`foreach` sources; `?//` alternatives and
+            // `{$b: pattern}` (a binding before `:`).
+            Tok::Op("?//") | Tok::Keyword(Kw::Reduce | Kw::Foreach) | Tok::Binding(_) => true,
             // A format jq does not have, which it rejects at run time.
             Tok::Format(name) => !JQ_FORMATS.contains(&name.as_str()),
             Tok::Str(parts) => parts
@@ -155,12 +133,6 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
-    fn need(&mut self, name: &'static str) {
-        if !self.needs.contains(&name) {
-            self.needs.push(name);
-        }
-    }
-
     /// Emit `node`; the flag says whether anything in it was rewritten.
     #[expect(
         clippy::too_many_lines,
@@ -168,14 +140,6 @@ impl Cx<'_> {
     )]
     fn emit(&mut self, node: &Node) -> (String, bool) {
         match &node.kind {
-            // An update of several paths: jq's `_modify` defers deletions.
-            Kind::Binary { op, lhs, rhs }
-                if self.on.comma_update && is_assignment(op) && *op != "=" && has_comma(lhs) =>
-            {
-                let (l, _) = self.emit(lhs);
-                let (r, _) = self.emit(rhs);
-                (self.assignment(op, &l, &r), true)
-            }
             // `.5`: jaq reads only `0.5`.
             // jaq's lexer reads neither `.5` nor `1.` (or `1.e2`); jq's
             // decNumber gives the same number without the bare point.
@@ -418,24 +382,6 @@ impl Cx<'_> {
         }
         format!("({s} as {v} | def {f}{args}: {b}; {text})")
     }
-
-    /// Emit an update of several paths through jq's own `_modify`: the
-    /// engine deletes the paths `f` yields nothing for one by one, shifting
-    /// later indices (`.[1,2] |= empty`), where jq deletes them together at
-    /// the end. `_modify` is slow only with many paths, and an explicit comma
-    /// never makes many. `op=` evaluates its right-hand side once, on the
-    /// original input, as jq does.
-    fn assignment(&mut self, op: &str, l: &str, r: &str) -> String {
-        let t = format!("$__pf_t{}", self.temps);
-        self.temps += 1;
-        self.need("_pf_modify");
-        if op == "|=" {
-            format!("_pf_modify(({l}); ({r}))")
-        } else {
-            let bin = &op[..op.len() - 1];
-            format!("(({r}) as {t} | _pf_modify(({l}); . {bin} {t}))")
-        }
-    }
 }
 
 /// A filter that raises jq's error where `pat` would index an object by
@@ -527,19 +473,10 @@ fn pattern_vars<'a>(p: &'a super::Pattern, out: &mut Vec<&'a str>) {
     }
 }
 
-/// Whether an assignment target spells out several paths with a comma.
-fn has_comma(node: &Node) -> bool {
-    matches!(node.kind, Kind::Comma(..)) || node.children().into_iter().any(has_comma)
-}
-
 /// Whether `node` calls `name` with no arguments anywhere.
 fn calls(node: &Node, name: &str) -> bool {
     matches!(&node.kind, Kind::Call { name: n, args } if n == name && args.is_empty())
         || node.children().into_iter().any(|c| calls(c, name))
-}
-
-fn is_assignment(op: &str) -> bool {
-    matches!(op, "=" | "|=" | "+=" | "-=" | "*=" | "/=" | "%=" | "//=")
 }
 
 /// A `reduce`/`foreach` source jaq would not parse as written: anything that
@@ -585,78 +522,42 @@ mod tests {
 
     /// The rewrites a program takes when jaq's parser reads it.
     fn rw(src: &str) -> Option<String> {
-        let on = Rewrites {
-            comma_update: true,
-            syntax: true,
-        };
+        let on = Rewrites { syntax: true };
         rewrite(src, on).map(|r| r.text)
     }
 
     /// The rewrites a program takes when Pathfinder's parser reads it.
     fn rw_native(src: &str) -> Option<String> {
-        let on = Rewrites {
-            comma_update: true,
-            syntax: false,
-        };
+        let on = Rewrites { syntax: false };
         rewrite(src, on).map(|r| r.text)
     }
 
     #[test]
-    fn programs_without_a_comma_update_are_not_touched() {
+    fn updates_are_not_rewritten() {
         assert_eq!(rw(".a | select(.b == 1)"), None);
         assert_eq!(rw("[.[] | . + 1]"), None);
         assert_eq!(rw(".a == 1 and .b <= 2 or .c != 3"), None);
-        // The engine's own update is jq's for a single path.
+        // The engine's update is jq's, several paths included (M24).
         assert_eq!(rw(".a.b = 1"), None);
         assert_eq!(rw(".a |= . + 1"), None);
         assert_eq!(rw("del(.[0,1])"), None);
-        assert_eq!(rw("(.a, .b) = 1"), None, "`=` defers nothing");
-    }
-
-    #[test]
-    fn a_comma_target_goes_through_jqs_modify() {
-        // The engine's update deletes `.[1,2]` one after the other, shifting
-        // the second.
-        assert_eq!(
-            rw(".[1,2] += 1").as_deref(),
-            Some("((1) as $__pf_t0 | _pf_modify((.[1,2]); . + $__pf_t0))")
-        );
-        assert_eq!(
-            rw("(.a, .b) |= empty").as_deref(),
-            Some("_pf_modify(((.a, .b)); (empty))")
-        );
+        assert_eq!(rw(".[1,2] += 1"), None);
+        assert_eq!(rw_native("(.a, .b) |= empty"), None);
     }
 
     #[test]
     fn surrounding_text_is_kept_byte_for_byte() {
-        // Odd spacing and the comment survive; only the update changed.
-        let out = rw("[ .x ,  ((.a,.b) |= 1) ]  # keep me").expect("rewritten");
-        assert!(out.starts_with("[ .x ,  (_pf_modify("), "{out}");
+        // Odd spacing and the comment survive; only the format changed.
+        let out = rw_native("[ .x ,  @nope ]  # keep me").expect("rewritten");
+        assert!(out.starts_with("[ .x ,  (error("), "{out}");
         assert!(out.ends_with(") ]  # keep me"), "{out}");
     }
 
     #[test]
-    fn a_rewritten_binding_cannot_swallow_what_follows() {
-        // Without the outer parentheses, `R as $t | …` would take `, 2` along.
-        let out = rw("[.[0,1] += 1, 2]").expect("rewritten");
-        assert!(out.starts_with("[((1) as $__pf_t0 |"), "{out}");
-        assert!(out.ends_with("), 2]"), "{out}");
-    }
-
-    #[test]
-    fn nested_updates_get_distinct_temporaries() {
-        let out = rw(".[0,1] += (.[2,3] += 1 | .[0])").expect("rewritten");
-        assert!(
-            out.contains("$__pf_t0") && out.contains("$__pf_t1"),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn updates_inside_strings_and_defs_are_found() {
-        assert!(rw("\"\\((.a,.b) |= 1)\"").is_some());
-        assert!(rw("def f: (.a,.b) |= 1; f").is_some());
-        assert!(rw("{k: ((.a,.b) |= 2)}").is_some());
+    fn rewrites_inside_strings_and_defs_are_found() {
+        assert!(rw_native("\"\\(@nope)\"").is_some());
+        assert!(rw_native("def f: @nope; f").is_some());
+        assert!(rw_native("{k: @nope}").is_some());
     }
 
     #[test]

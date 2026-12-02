@@ -201,7 +201,7 @@ fn explain_json_for_a_rewritten_filter() {
     let (code, out, _) = stdout_of(
         pathfinder(&[("AI_AGENT", AGENT_VALUE)])
             .current_dir(&dir)
-            .args(["--explain", "-a", "(.a, .b) |= 1", "a.json", "b.json"]),
+            .args(["--explain", "-a", "[builtins, @nope]", "a.json", "b.json"]),
     );
     assert_eq!(code, Some(0));
     let data = &document(&out)["data"];
@@ -215,7 +215,7 @@ fn explain_json_for_a_rewritten_filter() {
     assert!(
         program["text"]
             .as_str()
-            .is_some_and(|t| t.contains("_pf_modify"))
+            .is_some_and(|t| t.contains("nope is not a valid format"))
     );
     assert!(
         program["injected"]

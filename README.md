@@ -9,8 +9,8 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 Pathfinder accepts jq's exact command line and runs jq programs as jq 1.8.1
 does: its numbers, its error messages, its regular expressions (a port of
-the Oniguruma jq ships) and its date functions (glibc's, as jq's release
-binary runs them). Install it as `jq` and existing scripts keep working.
+the Oniguruma jq ships), its date and math functions (glibc's, as jq's
+release binary runs them, to the last bit). Install it as `jq` and existing scripts keep working.
 
 ## Why
 

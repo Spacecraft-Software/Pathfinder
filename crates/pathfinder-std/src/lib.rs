@@ -28,7 +28,6 @@
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    clippy::cast_precision_loss,
     reason = "jaq 3.1.1 as imported (crates/UPSTREAM.md): conversions between f64, isize and usize are how jaq models jq's numbers; they are changed one by one with the arithmetic, not wholesale at import"
 )]
 #![allow(
@@ -211,23 +210,11 @@ trait ValTx: ValT + Sized {
         Ok(Self::from_iter(a))
     }
 
+    /// Pathfinder (T-078): `floor`, `round` and `ceil` are C functions in
+    /// jq, so they answer a double: `-0.4 | ceil` is `-0`, `-1e70 | ceil`
+    /// is `-1e+70`.
     fn round(self, f: impl FnOnce(f64) -> f64) -> ValR<Self> {
-        Ok(if self.is_int() {
-            self
-        } else {
-            let f = f(self.try_as_f64()?);
-            if f.is_finite() {
-                if isize::MIN as f64 <= f && f <= isize::MAX as f64 {
-                    Self::from(f as isize)
-                } else {
-                    // print floating-point number without decimal places,
-                    // i.e. like an integer
-                    Self::from_num(&alloc::format!("{f:.0}"))?
-                }
-            } else {
-                Self::from(f)
-            }
-        })
+        Ok(Self::from(f(self.try_as_f64()?)))
     }
 
     /// If the value is interpreted as UTF-8 string,
@@ -263,8 +250,22 @@ trait ValTx: ValT + Sized {
         Error::typ(self.clone(), "string")
     }
 
+    /// Pathfinder (T-080): a number as C converts a double to `long` on
+    /// x86-64 (`cvttsd2si`) for `scalbln`: toward zero, and the minimum
+    /// when out of range or NaN.
+    fn try_as_c_long(&self) -> Result<i64, Error<Self>> {
+        let f = self.try_as_f64()?;
+        // 2^63, exactly; at or past it (or below -2^63), the minimum.
+        let limit = 9_223_372_036_854_775_808.0;
+        Ok(if f.is_nan() || f >= limit || f < -limit {
+            i64::MIN
+        } else {
+            f as i64
+        })
+    }
+
     /// Pathfinder: a number as C's `(int)` cast makes it for jq 1.8.1's math
-    /// functions taking an `int` (`ldexp`, `scalbln`, `jn`, `yn`): truncated,
+    /// functions taking an `int` (`ldexp`, `jn`, `yn`): truncated,
     /// and `INT_MIN` for NaN or a value outside `int`, as on x86-64.
     fn try_as_c_int(&self) -> Result<i32, Error<Self>> {
         let f = self.try_as_f64()?;
@@ -936,7 +937,6 @@ fn math<D: DataT>() -> Box<[Filter<RunPtr<D>>]>
 where
     for<'a> D::V<'a>: ValT,
 {
-    let rename = |name, (_name, arity, f): Filter<RunPtr<D>>| (name, arity, f);
     Box::new([
         math::f_f!(acos),
         math::f_f!(acosh),
@@ -955,21 +955,25 @@ where
         math::f_f!(expm1),
         math::f_f!(fabs),
         math::f_fi!(frexp),
-        // Pathfinder: internal, as jq 1.8.1 has no `ilogb`.
-        rename("_ilogb", math::f_i!(ilogb)),
+        // Pathfinder (T-077): glibc's `gamma` is `lgamma`.
+        math::f_f!(gamma),
         math::f_f!(j0),
         math::f_f!(j1),
         math::f_f!(lgamma),
+        // Pathfinder (T-080): `lgamma` and the sign of gamma, as glibc's.
+        math::f_fi!(lgamma_r),
         math::f_f!(log),
         math::f_f!(log10),
         math::f_f!(log1p),
         math::f_f!(log2),
-        // logb is implemented in jaq-std
+        // Pathfinder (T-080): `logb`, `significand`, `drem`, `nexttoward`
+        // and `scalb` are glibc's functions, as in jq, not definitions.
+        math::f_f!(logb),
         math::f_ff!(modf),
-        rename("nearbyint", math::f_f!(round)),
-        // pow10 is implemented in jaq-std
+        // Pathfinder (T-078): `nearbyint` rounds half to even, as `rint`.
+        math::f_f!(nearbyint),
         math::f_f!(rint),
-        // significand is implemented in jaq-std
+        math::f_f!(significand),
         math::f_f!(sin),
         math::f_f!(sinh),
         math::f_f!(sqrt),
@@ -981,7 +985,7 @@ where
         math::f_f!(y1),
         math::ff_f!(atan2),
         math::ff_f!(copysign),
-        // drem is implemented in jaq-std
+        math::ff_f!(drem),
         math::ff_f!(fdim),
         math::ff_f!(fmax),
         math::ff_f!(fmin),
@@ -990,11 +994,12 @@ where
         math::if_f!(jn),
         math::fi_f!(ldexp),
         math::ff_f!(nextafter),
-        // nexttoward is implemented in jaq-std
+        math::ff_f!(nexttoward),
         math::ff_f!(pow),
         math::ff_f!(remainder),
-        // scalb is implemented in jaq-std
-        rename("scalbln", math::fi_f!(scalbn)),
+        math::ff_f!(scalb),
+        // Pathfinder (T-080): `scalbln` takes a C `long`.
+        math::fl_f!(scalbln),
         math::if_f!(yn),
         math::fff_f!(fma),
     ])

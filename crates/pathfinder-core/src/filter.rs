@@ -480,12 +480,13 @@ fn update_paths<'a, V: ValT + 'a>(
 }
 
 /// Pathfinder: whether `id` is a path by its form alone: `.`, steps on a
-/// plain path (whatever their index expressions), and pipes and commas of
-/// plain paths.
+/// plain path (whatever their index expressions), and pipes of plain paths.
 ///
 /// A step with `?` is not plain: jq finds its paths in the input before
 /// updating any, so a step that fails only on an updated value
-/// (`null | (.[:4,true]?) = [1]`) is an error there, not skipped.
+/// (`null | (.[:4,true]?) = [1]`) is an error there, not skipped. Nor is a
+/// comma: its paths are several, and jq deletes those `f` yields nothing
+/// for together, at the end (`(.[0], .[1]) |= empty`).
 fn plain_path<D: DataT>(id: &Id, lut: &crate::Lut<D>) -> bool {
     match &lut.terms[id.0] {
         Ast::Id => true,
@@ -495,7 +496,7 @@ fn plain_path<D: DataT>(id: &Id, lut: &crate::Lut<D>) -> bool {
                 .all(|(_, opt)| matches!(opt, crate::path::Opt::Essential))
                 && plain_path(base, lut)
         }
-        Ast::Pipe(l, None, r) | Ast::Comma(l, r) => plain_path(l, lut) && plain_path(r, lut),
+        Ast::Pipe(l, None, r) => plain_path(l, lut) && plain_path(r, lut),
         _ => false,
     }
 }
@@ -957,13 +958,35 @@ impl Id {
             Ast::Id => f(cv.1),
             Ast::Recurse => recurse_update(cv.1, &f),
             Ast::Path(l, path) => {
+                use crate::into_iter::Either;
+                use crate::path::Part;
                 let path = path.map_ref(|i| {
                     let cv = cv.clone();
                     crate::into_iter::collect_if_once(move || i.run(cv))
                 });
-                let f = move |v| {
-                    let mut paths = path.clone().explode();
-                    box_once(paths.try_fold(v, |acc, path| path?.update(acc, &f)))
+                // Pathfinder: a subscript not known to give one value can
+                // give several paths, and jq deletes the paths `f` yields
+                // nothing for together, at the end (`.[range(2)] |= empty`),
+                // as `update_paths` does. One path is updated in place.
+                let once = |i: &Either<_, _>| matches!(i, Either::L(_));
+                let single = path.0.iter().all(|(part, _)| match part {
+                    Part::Index(i) => once(i),
+                    Part::Range(from, upto) => from.iter().chain(upto).all(once),
+                });
+                let f = move |v: D::V<'a>| {
+                    if single {
+                        let mut paths = path.clone().explode();
+                        return box_once(paths.try_fold(v, |acc, path| path?.update(acc, &f)));
+                    }
+                    let input = v.clone();
+                    let paths = path.clone().explode().flat_map(move |p| match p {
+                        Ok(p) => Box::new(
+                            p.paths((input.clone(), RcList::default()))
+                                .map(|r| r.map_err(Exn::from)),
+                        ),
+                        Err(e) => box_once(Err(e)),
+                    });
+                    box_once(update_paths(paths, v, &f))
                 };
                 l.update(cv, Box::new(f))
             }

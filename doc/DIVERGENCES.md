@@ -30,7 +30,6 @@ rather than answering differently.
   semantically equivalent; it reads the whole input first.
 - **`modulemeta`, `get_search_list`, `get_jq_origin`, `get_prog_origin`.** The
   module system exposes no introspection.
-- **`lgamma_r`.**
 - **Oniguruma's subexpression calls (`\g<n>`, `(?&name)`, `(?R)`), absent
   operator (`(?~…)`) and callouts (`(*FAIL)`, `(?{…})`)**, which jq's
   Oniguruma accepts: `pathfinder-regex` refuses them at compile time with
@@ -51,17 +50,6 @@ rather than answering differently.
   next alternative: `[label $o | .[] as [$a] ?// $a | if $a == 1 then break $o
   else $a end]` on `[[1],2]` is `[[1],2]` in jq and `[]` here.
 
-## Regular expressions
-
-- **The retry limit.** Oniguruma gives up a match after 10 000 000 steps of
-  its own (`retry-limit-in-match over`); `pathfinder-regex` counts its
-  backtracks instead, and of Oniguruma's search optimisation it has only the
-  required-literal check (TODO T-044). A pattern that backtracks without end
-  on its text, such as `.{0,9}{0,9}.++++.*`, therefore can fail here where jq
-  answers, or answer after seconds where jq rules the text out at once
-  (`.{4}{3,}{3}?+…` on a text too short for it). Found by fuzzing; both give
-  the same answer on the rest of what was found.
-
 ## Numbers
 
 - **Comparing literals beyond a double's range.** jq compares two number
@@ -70,6 +58,22 @@ rather than answering differently.
   as doubles, where both are `0`: `true`, `false`, `[1E-400]`. A literal
   still prints as jq prints it, and arithmetic (`1e-400 + 0 == 0`) agrees
   (TODO T-060).
+
+## Mathematics
+
+The math builtins are glibc 2.39's libm in Rust (P-082), measured with
+`tools/math-diff.py`: 0 of 200 000 random calls per builtin differ from
+jq 1.8.1, on a processor with FMA and AVX2 and with them masked
+(`GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2,-FMA`). jq's last digit depends on
+the processor, as glibc picks an FMA build of `exp`, `log`, `pow`, `sin`
+and their kin where it can; Pathfinder makes the same choice, so the two
+agree on the machine both run on. Two kinds of machine are not covered:
+
+- **AMD processors with FMA4 and no AVX2** (Bulldozer). glibc runs a third
+  build there; Pathfinder answers as glibc's SSE2 build.
+- **Other architectures.** jq's x86-64 binary is the baseline; elsewhere
+  Pathfinder answers as that binary does without FMA, where a jq built
+  for that architecture may differ in the last bit.
 
 ## Input and output
 

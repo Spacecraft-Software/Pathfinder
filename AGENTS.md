@@ -217,9 +217,7 @@ print. To keep the `jq` name untouched:
   grammar cycle must pass through `query`, `term` or `pattern`, or be wrapped
   in `Parser::nested` where it recurses (as `//` is in `expr`).
 - **Assignment is native** (M20): the engine creates
-  containers and raises jq's errors, and only a comma target with an update
-  (`(.a, .b) |= f`) is rewritten, to `_pf_modify`, whose deletions jq defers
-  to the end (`Rewrites::comma_update`). Keep the engine's update from
+  containers and raises jq's errors, and nothing is rewritten. Keep the engine's update from
   holding a second reference to the value it updates: `Rc::make_mut` then
   copies it on every step, which made a 100 000-key `reduce` take 10^12
   instructions; `setpath` is the native `_setpath` for the same reason
@@ -227,15 +225,21 @@ print. To keep the `jq` name untouched:
   nothing deletes the path, as jq's does: a step whose child is absent
   (`ValT::jq_absent`) and still `null` after the rest of the path yields
   nothing, so the parent creates no key and pads no array.
-  Only a plain path (`.`, steps without `?`, and pipes and commas of them;
-  `filter::plain_path`) is updated in one native pass. Any other target is
+  Only one path is updated in one native pass: a plain path (`.`, steps
+  without `?`, and pipes of them; `filter::plain_path`) whose subscripts
+  each give one value (`collect_if_once`). Any other target, a comma or a
+  subscript like `range(2)` included, is
   updated as jq's `_assign`/`_modify` do (`filter::update_paths`, M24): its
   paths are found in the input first, then each is read (`getpath`), `f`
   runs, and its first output is set; those `f` yields nothing for are never
   written but deleted together at the end. Updating while the
   target was walked made `recurse = ./.` walk what it wrote until the stack
   overflowed, and a `?` step skipped what failed only on the updated value
-  (`null | (.[:4,true]?) = [1]`, a fuzzer's hang). `walk` is jq's bottom-up
+  (`null | (.[:4,true]?) = [1]`, a fuzzer's hang), and deleting one path
+  at a time shifted the next (`.[range(2)] |= empty`). Until M24 a comma
+  went through `_pf_modify`, jq's `_modify` in jq, which kept every
+  round's value alive in a `reduce` (`.[0,1] |= 1` on 100 000 elements
+  took 3.4 GB over 1 000 rounds). `walk` is jq's bottom-up
   definition, not `.. |= f`.
 - **A chain's subscripts run outside it** (`gen_subexp`): in `t[a][b]`
   every subscript is evaluated on the chain's input, the last one in the
@@ -281,6 +285,24 @@ print. To keep the `jq` name untouched:
   compared line by line. jq's own limit applies: its `main` lowers
   Oniguruma's parse depth limit to 1024, so 512 nested groups are
   `parse depth limit over`.
+  Where a search gives up is Oniguruma's too (T-087): `retry-limit-in-match
+  over` comes after 10 000 000 backtracks from one start, so what decides
+  it is every backtrack Oniguruma takes and every start it tries. The
+  search is `search_in_range` over what its optimizer found (`opt.rs`,
+  `set_optimize_info_from_tree`: an exact string or a map of first bytes,
+  their distances, the anchors); a repeat compiles to Oniguruma's shapes
+  (`.*` is one `ANYCHAR_STAR`, a repeat whose body or follower begins
+  with a string pushes only where the text has its first byte, `(?>a*)`
+  pushes and pops); tuning's `tune_next` runs on every list and adjacent
+  strings are joined first (`reduce_string_list`); an empty iteration of a
+  loop holding a group backreferenced from outside it is judged by that
+  group's captures (`EMPTY_CHECK_END_MEMST`, groups 1 to 31, through
+  `set_parent_node_trav`'s chain, which stops at a list's second item). A
+  change to any of these is measured with `tools/regex-retry-diff.py`,
+  which builds the Oniguruma in jq's tarball and compares every search,
+  captures included, at limits from 1 to 10 000 000; `--case` shows one,
+  and the example `onig-retry --dump PATTERN` prints the program to set
+  beside `ONIG_DEBUG_COMPILE`'s.
 - **The time builtins are glibc's** (M23,
   `pathfinder-std/src/ctime.rs`): jq's `gmtime`, `mktime`, `strftime`,
   `strptime` and their local forms call the C library, and its release
@@ -293,6 +315,34 @@ print. To keep the `jq` name untouched:
   jq's definitions. Only the zone's rules come from `jiff`. Measure a
   time claim with `tools/time-diff.py` under several `TZ`; a change here
   is checked against glibc's source, not against a man page.
+- **The math builtins are glibc's libm** (P-082,
+  `crates/pathfinder-libm`): jq's `sin`, `pow`, `tgamma` and the rest call
+  glibc 2.39, so the crate transcribes its code (fdlibm's functions as
+  glibc keeps them, Arm's `exp`/`log`/`pow`, IBM's trigonometry, glibc's
+  own `tgamma`, `lgamma` below -2, `cbrt`, `hypot`), with every table
+  written by `tools/glibc-libm-tables.py` from glibc's tarball and never
+  edited. jq's answers depend on the processor: glibc runs an FMA build of
+  `exp`, `log`, `log2`, `pow`, `expm1`, `log1p` and IBM's functions where
+  FMA and AVX2 are usable, and the two builds differ in the last bit now
+  and then. `cpu.rs` chooses as glibc's ifunc does, once, and reads
+  `GLIBC_TUNABLES`'s `glibc.cpu.hwcaps` masks the same way, so Pathfinder
+  matches jq on the machine both run on. Each FMA build is the same Rust
+  as the other, generic over `FMA`, with `bits::mla` where GCC fused: a
+  product whose every use is an addition or subtraction in its own basic
+  block (a product used past a branch, or meeting another value at a join,
+  stays apart, and so does one both arms of a test compute, which GCC
+  hoists above it, as in `acos` near 1; of two products added together the
+  first computed is fused). glibc doubles a word as an unsigned integer to
+  drop its sign and lets it wrap: write `<< 1`, never `2 *`, which panics
+  in a debug build. `dla.h`'s exact products are an FMA in that build. When a guess
+  is wrong, compile glibc's file with `gcc -O2 -mfma -mavx2` and read
+  where `vfmadd` lands; that settled `log1p`, `log` near 1 and `pow`'s
+  subnormal path. On x86-64 `__gamma_product` and `__lgamma_product` are
+  ldbl-96's, in `long double` (`f80.rs`). Some answers are not glibc's
+  code at all but GCC's, inlined in jq's binary: `remainder` gives a zero
+  the sign of `x` (x87 `fprem1`) where `drem` is glibc's, and `fmax`/
+  `fmin` keep the first of two equal values. Measure a math claim with
+  `tools/math-diff.py`, with and without `--no-fma`.
 - **Measure the cost of a jq-level definition before adding one per element.**
   A filter-parameter call, `first`, `type` (about 4 µs under jaq 3.1's engine) and
   `and`/`or` (several µs each) are expensive; comparisons (`. < ""` is "not a
@@ -411,7 +461,7 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
 | `Cargo.toml` | The workspace: members, `default-members`, the shared lint set (`[workspace.lints]`) and the release profile. One `Cargo.lock`, at the root. |
 | `crates/pathfinder/src/jqargs.rs` | jq's argv grammar, transcribed from jq's `src/main.c`. Hand-rolled; clap cannot express it. |
 | `crates/pathfinder/src/scan.rs` | The jq token scanner — the crate's only real algorithm. Strings, `\(…)` interpolation nesting, comments, module headers. |
-| `crates/pathfinder/src/prelude.rs` | The two definitions left to inject: jq's `builtins` list and its `_modify`. |
+| `crates/pathfinder/src/prelude.rs` | The one definition left to inject: jq's `builtins` list. |
 | `crates/pathfinder/src/program.rs` | Program assembly: module header, prelude, `$ARGS` wrap, `$__loc__`. |
 | `crates/pathfinder/src/translate.rs` | jq's command line → the engine's run options (`jaq::Cli`); whitelist only. |
 | `crates/pathfinder/src/front.rs` | The front end: the syntax tree as the engine's terms, slices of the program text. |
@@ -423,13 +473,14 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
 | `crates/pathfinder/src/mode.rs` | The native verbs' output-mode cascade (CLI Standard §5). |
 | `crates/pathfinder/src/json.rs` | Minimal JSON writer (RFC 8259 escaping) for the native reports; std-only. |
 | `crates/pathfinder/src/syntax/lex.rs`, `parse.rs` | jq's lexer and grammar, transcribed. Every node keeps its span. |
-| `crates/pathfinder/src/syntax/rewrite.rs` | Source-to-source rewrites: an update of several paths, `?//`, unknown formats, and jq's syntax for jaq's parser. |
+| `crates/pathfinder/src/syntax/rewrite.rs` | Source-to-source rewrites: `?//`, unknown formats, and jq's syntax for jaq's parser. |
 | `crates/pathfinder/src/syntax/jq_errors.rs`, `jq_tables.rs` | jq's syntax errors: its lexer ported, and bison's driver over jq 1.8.1's generated tables (`tools/jq-tables.py`). |
 | `crates/pathfinder/src/syntax/check.rs` | jq's compile-time rejections, and jq's constant folding to decide them. |
 | `crates/pathfinder/src/syntax/print.rs` | Fully parenthesised printer: parser validation, and pattern text for rewrites. |
 | `crates/pathfinder-core`, `-std`, `-json`, `-fmts` | jaq 3.1.1's engine crates, imported with Pathfinder's patch set applied and grown since (`crates/UPSTREAM.md`). Library names stay `jaq_core`, … so the sources stay diffable against upstream. |
 | `crates/pathfinder-std/src/ctime.rs` | glibc 2.39's `strftime`, `strptime`, `mktime`/`timegm` and `gmtime`/`localtime` in Rust, as jq's release binary runs them (M23); `LGPL-2.1-or-later` for glibc's text. |
-| `crates/pathfinder-regex` | jq 1.8.1's Oniguruma 6.9.10 in Rust (M22): `parse.rs` (`regparse.c`), `tune.rs` and `compile.rs` (`regcomp.c`), `exec.rs` (`regexec.c`), `error.rs` (`regerror.c`), `tables.rs` (its Unicode data, generated). No dependencies; Oniguruma's BSD-2-Clause and notice on what is taken from it. |
+| `crates/pathfinder-regex` | jq 1.8.1's Oniguruma 6.9.10 in Rust (M22): `parse.rs` (`regparse.c`), `tune.rs`, `compile.rs` and `opt.rs` (`regcomp.c`), `exec.rs` (`regexec.c`), `error.rs` (`regerror.c`), `tables.rs` (its Unicode data, generated). No dependencies; Oniguruma's BSD-2-Clause and notice on what is taken from it. |
+| `crates/pathfinder-libm` | glibc 2.39's libm in Rust (P-082), as jq 1.8.1's release binary computes: `exact.rs`, `exp.rs`, `log.rs`, `pow.rs`, `expm1.rs`, `hyper.rs`, `sin.rs`, `tan.rs`, `atan.rs`, `asin.rs`, `erf.rs`, `gamma.rs`, `bessel.rs`; `cpu.rs` (glibc's FMA dispatch), `f80.rs` (the x87's `long double`), `tables.rs` (generated). No dependencies. |
 | `crates/pathfinder-all` | jaq 3.1.1's `jaq-all` (lib `jaq_all`): compiling, running, reading and writing on the engine crates. Its `defs.jq` holds definitions that need every engine crate (`format`). |
 | `crates/pathfinder-jaq` | jaq 3.1.1's CLI, with the CLI hunks of the patch set, as the library `jaq` the shim runs (`jaq::run`). `publish = false`; never installed. |
 | `crates/pathfinder/tests/differential.rs` | The compatibility contract: byte-exact agreement with real jq on chosen cases. |
@@ -437,7 +488,10 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
 | `crates/pathfinder/tests/native.rs` | The native surface: mode cascade, JSON shapes, exit codes, and that the `jq` name is unchanged under an agent environment. |
 | `tools/jq-tables.py` | Writes `jq_tables.rs` from jq 1.8.1's `src/` (parser tables, C builtins). |
 | `tools/regex-diff.py` | Random regexes through jq 1.8.1 and the engine, compared case by case (M22). |
+| `tools/regex-retry-diff.py`, `tools/onig-retry.c` | Random searches through jq's Oniguruma (built from its tarball) and the engine (`examples/onig-retry.rs`) at small retry limits, compared with every capture (T-087). |
 | `tools/time-diff.py` | Random time calls through jq 1.8.1 and the engine under several zones, compared case by case (M23). |
+| `tools/math-diff.py` | Random calls of every math builtin through jq 1.8.1 and the engine, also with FMA masked (`--no-fma`), compared case by case (P-082). |
+| `tools/glibc-libm-tables.py` | Writes `pathfinder-libm`'s `tables.rs` from glibc 2.39's `sysdeps/ieee754/dbl-64`. |
 | `tools/onig-tables.py` | Writes `pathfinder-regex`'s `tables.rs` from the Oniguruma in jq 1.8.1's tarball (properties, folds, grapheme breaks, ISO-8859-1 types). |
 | `fuzz/` | `cargo fuzz` targets for jq's argv, the front end, and evaluation through the engine crates; see Fuzzing. Its own Cargo root. |
 | `SKILL.md` | Agent-facing description of the shim. Frontmatter first, so its licence is in `REUSE.toml`; keep `description` ≤ 1000 rendered characters. |
@@ -485,5 +539,9 @@ to them. The shim crate, `crates/pathfinder`, is `GPL-3.0-or-later` only.
 `crates/pathfinder-regex` carries inline headers: its generated tables are
 Oniguruma's `BSD-2-Clause` (K.Kosako's notice), the files transcribing
 Oniguruma's code `BSD-2-Clause AND (GPL-3.0-or-later OR MIT)`, the rest
-`GPL-3.0-or-later OR MIT`. Commits to a Spacecraft Software remote must be signed
+`GPL-3.0-or-later OR MIT`. `crates/pathfinder-libm` carries inline headers
+too: what it transcribes from glibc is `LGPL-2.1-or-later` (the Free
+Software Foundation's notice), fdlibm's functions and constants keep Sun's
+notice (`SunPro`), and Pathfinder's own text is `GPL-3.0-or-later OR MIT`.
+Commits to a Spacecraft Software remote must be signed
 and show "Verified" (§6.3).

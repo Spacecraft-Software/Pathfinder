@@ -191,9 +191,10 @@ as that parser reads it. A @code{def} of your own wins over anything injected.
 The engine runs in process. It has jq's number model, jq's error messages
 and locations, assignment that creates containers as jq's does, jq's
 @code{delpaths}, a port of the Oniguruma 6.9.10 that jq ships for its
-regular expressions, and a transcription of glibc 2.39's @code{strftime},
-@code{strptime} and @code{mktime}, the C library jq's release binary links,
-for its dates.
+regular expressions, and transcriptions of glibc 2.39, the C library jq's
+release binary links: its @code{strftime}, @code{strptime} and
+@code{mktime} for dates, and its libm for the math builtins, including the
+second build glibc runs on processors with FMA, chosen as glibc chooses it.
 
 @cindex flags, unknown
 Unknown flags are rejected, never passed through. The engine's driver began
@@ -210,8 +211,7 @@ measured, in @file{doc/DIVERGENCES.md} in the source tree. In short:
 
 @table @asis
 @item Refused outright
-@option{--stream}, the module-introspection builtins, @code{lgamma_r}, and
-Oniguruma's subexpression calls, absent operator and callouts. Each gets a
+@option{--stream}, the module-introspection builtins, and Oniguruma's subexpression calls, absent operator and callouts. Each gets a
 diagnostic naming the construct.
 
 @item Paths and updates

@@ -4,14 +4,10 @@
 //! jq-source definitions injected ahead of the user's filter.
 //!
 //! The engine defines jq 1.8.1's builtins itself (M20–M23): its natives and
-//! its `defs.jq` are jq's. Two definitions are left here, injected only when
-//! a filter needs them:
-//!
-//! - `builtins`, jq's list of some 230 names, kept out of the engine because
-//!   its definitions are compiled on every run, and a filter rarely asks.
-//! - `_pf_modify`, jq's own `_modify`, which the rewriter sends an update of
-//!   several paths through (`(.a, .b) |= f`): jq deletes the paths `f`
-//!   yields nothing for together at the end, the engine's update one by one.
+//! its `defs.jq` are jq's. One definition is left here, injected only when
+//! a filter needs it: `builtins`, jq's list of some 230 names, kept out of
+//! the engine because its definitions are compiled on every run, and a
+//! filter rarely asks.
 //!
 //! Definitions are **prepended, never appended**: under jq the *last*
 //! definition of a name wins, so a user's own `def builtins:` in the filter
@@ -41,20 +37,9 @@ static POLYFILLS: &[Def] = &[
 ];
 
 /// Helpers the rewriter asks for by name; a filter cannot call them, being
-/// `_`-prefixed (P-066).
-static INTERNAL: &[Def] = &[Def {
-    name: "_pf_modify",
-    // jq 1.8.1's `_modify`, on the engine's `setpath` and `delpaths`, which
-    // are jq's.
-    src: Some(
-        "def _pf_modify(paths; update): reduce path(paths) as $p ([., []]; \
-             . as $__pf_dot | null | label $__pf_out | ($__pf_dot[0] | getpath($p)) as $__pf_v \
-             | (($__pf_v | update | (., break $__pf_out) as $__pf_v | $__pf_dot \
-             | setpath([0] + $p; $__pf_v)), \
-             ($__pf_dot | setpath([1, (.[1] | length)]; $p)))) \
-             | . as $__pf_dot | $__pf_dot[0] | delpaths($__pf_dot[1]);",
-    ),
-}];
+/// `_`-prefixed (P-066). None is left: the engine updates several paths as
+/// jq does (M24).
+static INTERNAL: &[Def] = &[];
 
 /// What the program's assembly needs to know of its command line.
 #[derive(Debug, Clone, Default)]
@@ -71,7 +56,6 @@ impl Context {
     /// The rewrites the program needs (`crate::syntax::rewrite`).
     pub const fn rewrites(&self) -> crate::syntax::rewrite::Rewrites {
         crate::syntax::rewrite::Rewrites {
-            comma_update: true,
             syntax: self.jaq_front_end,
         }
     }
@@ -89,9 +73,6 @@ pub fn inexpressible(name: &str) -> Option<&'static str> {
     match name {
         "modulemeta" | "get_search_list" | "get_jq_origin" | "get_prog_origin" => {
             Some("Pathfinder's module system exposes no introspection surface")
-        }
-        "lgamma_r" => {
-            Some("Pathfinder provides no lgamma_r; use `lgamma` if an approximation will do")
         }
         _ => None,
     }
@@ -143,10 +124,9 @@ mod tests {
 
     #[test]
     fn renders_on_a_single_line() {
-        let out = render(&want(&["builtins", "_pf_modify"]));
+        let out = render(&want(&["builtins"]));
         assert!(!out.contains('\n'));
         assert!(out.starts_with("def builtins: ["));
-        assert!(out.contains(" def _pf_modify(paths; update):"));
     }
 
     #[test]
@@ -161,14 +141,6 @@ mod tests {
         sorted.sort();
         assert_ne!(names, sorted, "jq's `builtins` is unsorted");
         assert!(names.iter().any(|n| n == "tostream/0"));
-    }
-
-    #[test]
-    fn modify_is_jqs_on_the_engines_builtins() {
-        let out = render(&want(&["_pf_modify"]));
-        assert!(out.contains("setpath([0] + $p;"));
-        assert!(out.contains("delpaths($__pf_dot[1])"));
-        assert!(!out.contains("_pf_setpath") && !out.contains("_pf_delpaths"));
     }
 
     #[test]

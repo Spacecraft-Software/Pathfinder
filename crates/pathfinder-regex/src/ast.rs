@@ -185,6 +185,15 @@ pub enum Node {
         /// `None` for no upper bound.
         upper: Option<u32>,
         greedy: bool,
+        /// The string a match of the body begins with, set by tuning
+        /// (`head_exact`): a greedy repeat pushes its way out only where
+        /// the text begins with it (`OP_PUSH_OR_JUMP_EXACT1`).
+        head_exact: Option<Box<[u8]>>,
+        /// The string what follows the repeat begins with, set by tuning
+        /// (`next_head_exact`): a greedy unbounded repeat pushes its way
+        /// out only where the text begins with it (`OP_PUSH_IF_PEEK_NEXT`,
+        /// `OP_ANYCHAR_STAR_PEEK_NEXT`).
+        next_head_exact: Option<Box<[u8]>>,
     },
     /// `(?>…)`, and a possessive quantifier.
     Atomic(Box<Node>),
@@ -221,6 +230,20 @@ pub enum Node {
     /// A node that never matches (`onig_node_reset_fail`, a gimmick): what
     /// a negative lookbehind of nothing becomes.
     Fail,
+}
+
+impl Node {
+    /// A repeat as parsed, before tuning sets what it begins with.
+    pub fn quant(body: Self, lower: u32, upper: Option<u32>, greedy: bool) -> Self {
+        Self::Quant {
+            body: Box::new(body),
+            lower,
+            upper,
+            greedy,
+            head_exact: None,
+            next_head_exact: None,
+        }
+    }
 }
 
 #[cfg(test)]
