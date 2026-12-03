@@ -325,7 +325,10 @@ fn distance_value(mm: Mml) -> i32 {
     if mm.max == INFINITE {
         return 0;
     }
-    let d = mm.max - mm.min;
+    // `OnigLen` is unsigned: a position whose least is past its most (a
+    // backreference to a group that cannot match has an infinite least
+    // length) wraps, past the table, to 1.
+    let d = mm.max.wrapping_sub(mm.min);
     usize::try_from(d)
         .ok()
         .and_then(|d| DIST_VALS.get(d))
