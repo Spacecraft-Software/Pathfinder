@@ -2505,6 +2505,17 @@ static NATIVE_CASES: &[Case] = &[
             "try (capture(\"false*(?i)Ja\u{1d}*=-&?*|(\u{623}a=-#|t\\/b\\/wi|||Ttvb\\/||||c|{whi||\\t[.[]th_.|.||zc|)+>*\\\\3] &/\"*487)) catch .",
         ],
     ),
+    // A backreference to a group holding `(?<!)`, which never matches: its
+    // least length is infinite and its most is not, and Oniguruma's
+    // distance arithmetic wraps there (unsigned); the engine's panicked in
+    // a checked build (the engine fuzzer, T-089).
+    c(
+        "null",
+        &[
+            "-c",
+            r#"[("" , "{l{{D!emp", "/6e") | try test("{l{{D!emp|/6e(ge(?<!)=o):=getpa07\\3]$~" * 3) catch .]"#,
+        ],
+    ),
     // Global matches at the end of a text (a search where its start and
     // range meet), anchors, and `.*` at the head.
     c(

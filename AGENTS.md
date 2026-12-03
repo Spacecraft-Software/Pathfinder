@@ -541,9 +541,9 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
   explicitly for a profile at its default, so a `RUSTFLAGS` with
   `-C opt-level=…` (a host default some machines carry) makes `cargo test`
   wrap silently where CI's debug build panics. The canaries fail such a
-  build: drop `-C opt-level` from `RUSTFLAGS`, never the canary. T-084, a
-  wrap transcribed from C's unsigned arithmetic, passed such a
-  `cargo test` and was found by the fuzzer.
+  build: drop `-C opt-level` from `RUSTFLAGS`, never the canary. T-084 and
+  T-089, wraps transcribed from C's unsigned arithmetic, passed such a
+  `cargo test` and were found by the fuzzer.
 
 ## Standards
 
