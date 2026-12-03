@@ -521,6 +521,14 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
   you are replacing exists.
 - jq's `builtins` is unsorted; the embedded copy must stay in jq's order or
   `builtins|sort == builtins` answers `true` where jq answers `false`.
+- **A debug build checks overflow only at `opt-level` 0.** rustc turns
+  debug assertions, and with them overflow checks, on only there, so a
+  `RUSTFLAGS` with `-C opt-level=…` (a host default some machines carry)
+  makes `cargo test` wrap silently where CI's debug build panics. The
+  fuzz build checks; to check locally, add `-C overflow-checks=on` to
+  `RUSTFLAGS`, or set `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true` for a
+  release build. T-084 and T-089, wraps transcribed from C's unsigned
+  arithmetic, passed such a `cargo test` and were found by the fuzzer.
 
 ## Standards
 

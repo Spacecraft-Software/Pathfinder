@@ -716,10 +716,16 @@ fn is_exclusive(x: &Node, y: &Node) -> bool {
             }
         }
         (Node::Class(xc), Node::Class(yc)) => {
-            for i in 0..256u32 {
-                if xc.bit(i) != xc.not && yc.bit(i) != yc.not {
-                    return false;
-                }
+            // Some byte below 256 in both, after each one's negation.
+            let flip = |not: bool| if not { u64::MAX } else { 0 };
+            let (xn, yn) = (flip(xc.not), flip(yc.not));
+            if xc
+                .bits
+                .iter()
+                .zip(yc.bits)
+                .any(|(&a, b)| (a ^ xn) & (b ^ yn) != 0)
+            {
+                return false;
             }
             (xc.ranges.is_empty() && !xc.not) || (yc.ranges.is_empty() && !yc.not)
         }

@@ -6,8 +6,44 @@
 //! lengths counted in code points by jq's own loop, and the capture
 //! objects with their keys in jq's order.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use pathfinder_regex::{Options, Regex};
+
+/// How many compiled patterns [`compiled`] keeps.
+const CACHED: usize = 8;
+
+/// `pattern` compiled with `options`, from a small per-thread cache.
+///
+/// jq compiles a pattern on every call (`f_match`), and so did this: on
+/// `.[] | test("…")` over 100 000 strings the compiling was most of the
+/// time. A compiled pattern depends on nothing but its text and options,
+/// so the same pattern is compiled once; a pattern that fails is not kept
+/// and fails, worded as before, on every call. The cache holds the last
+/// few patterns used, most recent first, so a filter's handful of
+/// patterns stay compiled while a stream of new ones costs a short scan.
+pub fn compiled(pattern: &[u8], options: Options) -> Result<Rc<Regex>, pathfinder_regex::Error> {
+    type Entry = (Vec<u8>, Options, Rc<Regex>);
+    std::thread_local! {
+        static CACHE: core::cell::RefCell<Vec<Entry>> = const { core::cell::RefCell::new(Vec::new()) };
+    }
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(i) = cache
+            .iter()
+            .position(|(p, o, _)| *o == options && p.as_slice() == pattern)
+        {
+            let hit = cache.remove(i);
+            let re = Rc::clone(&hit.2);
+            cache.insert(0, hit);
+            return Ok(re);
+        }
+        let re = Rc::new(Regex::new(pattern, options)?);
+        cache.truncate(CACHED - 1);
+        cache.insert(0, (pattern.to_vec(), options, Rc::clone(&re)));
+        Ok(re)
+    })
+}
 
 /// What jq's modifier string asks for: the regex options and `g`.
 pub struct Flags {
