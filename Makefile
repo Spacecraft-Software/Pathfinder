@@ -24,11 +24,11 @@ test:
 	$(CARGO) test
 	$(CARGO) test --workspace --exclude pathfinder-jq
 
-# Every suite in the release profile with overflow checks forced on, as CI
-# runs it (Standard §3.2.2). A plain `cargo test --release` fails every
-# crate's overflow_checks canary, on purpose.
+# Every suite in the release profile, as CI runs it (Standard §3.2.2). The
+# profile sets overflow-checks itself and nothing here overrides it, so the
+# canaries fail if that setting is ever removed.
 test-release:
-	CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true $(CARGO) test --release --workspace
+	$(CARGO) test --release --workspace
 
 # The differential suite alone, with verbose output. Fetches jq ephemerally via
 # nix when PATHFINDER_REAL_JQ is unset; nothing is installed on the host.
