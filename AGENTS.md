@@ -47,8 +47,11 @@ make test-release                # every suite in release, overflow checks on (a
 
 Every crate has `tests/overflow_checks.rs`, the Standard's §3.2.2 canary:
 it fails any build with overflow checks off, so a `RUSTFLAGS` carrying
-`-C opt-level` (see Gotchas) or a plain `cargo test --release` reports
-itself instead of passing quietly.
+`-C opt-level` (see Gotchas) or a profile that turns them off reports
+itself instead of passing quietly. The release profile keeps them on
+(`overflow-checks = true` in the root `Cargo.toml`), so the shipped binary
+panics on an unintended overflow, and `cargo test --release`, which the
+Nix package's check phase runs, passes.
 
 ## The rule that matters most
 

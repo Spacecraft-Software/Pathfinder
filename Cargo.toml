@@ -34,6 +34,12 @@ jaq      = { package = "pathfinder-jaq",  version = "3.1.1", path = "crates/path
 # path, so the link-time cost buys nothing measurable (§3.2 flag notation).
 lto = "thin"
 codegen-units = 1
+# Overflow checks stay on in release (Standard §3.2.2): the shipped binary
+# panics on an unintended overflow instead of wrapping, as the debug build
+# and the fuzzer do. Intended wraps say so (`wrapping_*`, `<< 1`). This is
+# also the profile the Nix package's `cargo test` runs under, where
+# tests/overflow_checks.rs (T-090) would otherwise fail every build.
+overflow-checks = true
 # -C target-cpu=native intentionally NOT set: release binaries must stay
 # portable across machines. Opt in via RUSTFLAGS for a local-only build.
 

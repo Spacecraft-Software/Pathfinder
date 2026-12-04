@@ -25,8 +25,8 @@ test:
 	$(CARGO) test --workspace --exclude pathfinder-jq
 
 # Every suite in the release profile with overflow checks forced on, as CI
-# runs it (Standard §3.2.2). A plain `cargo test --release` fails every
-# crate's overflow_checks canary, on purpose.
+# runs it (Standard §3.2.2). The release profile now sets overflow-checks
+# itself; the variable stays so this target keeps checking if it ever leaves.
 test-release:
 	CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true $(CARGO) test --release --workspace
 
