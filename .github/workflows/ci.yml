@@ -64,6 +64,33 @@ jobs:
           PATHFINDER_REQUIRE_JQ: "1"
         run: cargo test -- --nocapture
 
+  # Standard §3.2.2: every suite once more in the release profile with
+  # overflow checks forced on, so code an optimized build alone takes still
+  # runs with the check (debug assertions stay off, as in a release). Every
+  # crate's `overflow_checks` canary fails a build that has them off.
+  release-overflow-checks:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: "-D warnings -A linker_messages"
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the baseline jq
+        run: |
+          set -euo pipefail
+          url="https://github.com/jqlang/jq/releases/download/jq-${JQ_BASELINE}/jq-linux-amd64"
+          curl -fsSL "$url" -o /tmp/jq
+          echo "020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d  /tmp/jq" | sha256sum -c -
+          chmod +x /tmp/jq
+          test "$(/tmp/jq --version)" = "jq-${JQ_BASELINE}"
+
+      - name: Test in release, overflow checks on
+        env:
+          PATHFINDER_REAL_JQ: /tmp/jq
+          PATHFINDER_REQUIRE_JQ: "1"
+        run: cargo test --release --workspace
+
   reuse:
     runs-on: ubuntu-latest
     steps:

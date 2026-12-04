@@ -4,7 +4,7 @@
 CARGO ?= cargo
 PREFIX ?= $(HOME)/.local
 
-.PHONY: all check fmt lint test diff conformance build install clean reuse
+.PHONY: all check fmt lint test test-release diff conformance build install clean reuse
 
 all: build
 
@@ -23,6 +23,12 @@ lint:
 test:
 	$(CARGO) test
 	$(CARGO) test --workspace --exclude pathfinder-jq
+
+# Every suite in the release profile with overflow checks forced on, as CI
+# runs it (Standard §3.2.2). A plain `cargo test --release` fails every
+# crate's overflow_checks canary, on purpose.
+test-release:
+	CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true $(CARGO) test --release --workspace
 
 # The differential suite alone, with verbose output. Fetches jq ephemerally via
 # nix when PATHFINDER_REAL_JQ is unset; nothing is installed on the host.
