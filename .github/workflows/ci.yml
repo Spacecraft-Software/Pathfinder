@@ -64,15 +64,15 @@ jobs:
           PATHFINDER_REQUIRE_JQ: "1"
         run: cargo test -- --nocapture
 
-  # Standard §3.2.2: every suite once more in the release profile with
-  # overflow checks forced on, so code an optimized build alone takes still
-  # runs with the check (debug assertions stay off, as in a release). Every
-  # crate's `overflow_checks` canary fails a build that has them off.
+  # Standard §3.2.2: every suite once more in the release profile, which
+  # keeps overflow checks on itself (Cargo.toml), so code an optimized build
+  # alone takes still runs with the check (debug assertions stay off, as in a
+  # release). Nothing overrides the profile here, so every crate's
+  # `overflow_checks` canary fails if that setting is ever removed.
   release-overflow-checks:
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: "-D warnings -A linker_messages"
-      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
     steps:
       - uses: actions/checkout@v4
 
