@@ -42,7 +42,13 @@ cargo test --workspace --exclude pathfinder-jq   # the engine crates
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 make check                       # all of the above
+make test-release                # every suite in release, overflow checks on (as CI)
 ```
+
+Every crate has `tests/overflow_checks.rs`, the Standard's §3.2.2 canary:
+it fails any build with overflow checks off, so a `RUSTFLAGS` carrying
+`-C opt-level` (see Gotchas) or a plain `cargo test --release` reports
+itself instead of passing quietly.
 
 ## The rule that matters most
 
@@ -422,7 +428,12 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
 ```
 
 - `-s none` builds on stable: everything is `unsafe`-free, so a sanitizer
-  adds nothing, and only `-Zsanitizer` needs a nightly. `env -u CFLAGS` keeps
+  adds nothing, and only `-Zsanitizer` needs a nightly.
+- Build a target without `-O`: cargo fuzz then builds with debug
+  assertions and overflow checks on (its `-a`), passed explicitly, so a
+  host `RUSTFLAGS` cannot turn them off. With `-O`, pass `-a` too
+  (Standard §3.2.2): the overflows the fuzzer has found (T-084) were
+  panics only that check raises. `env -u CFLAGS` keeps
   the host's `-flto=auto` out of libFuzzer's C++ build.
 - `engine` skips filters that can run without end or end the process
   (`def`, `repeat`, `while`, `until`, `recurse(`, `infinite`, `halt`,
@@ -521,6 +532,15 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
   you are replacing exists.
 - jq's `builtins` is unsorted; the embedded copy must stay in jq's order or
   `builtins|sort == builtins` answers `true` where jq answers `false`.
+- **A debug build checks overflow only at `opt-level` 0** (Standard
+  §3.2.2). rustc derives debug assertions and overflow checks from the
+  optimization level it is finally given, and Cargo does not pass them
+  explicitly for a profile at its default, so a `RUSTFLAGS` with
+  `-C opt-level=…` (a host default some machines carry) makes `cargo test`
+  wrap silently where CI's debug build panics. The canaries fail such a
+  build: drop `-C opt-level` from `RUSTFLAGS`, never the canary. T-084, a
+  wrap transcribed from C's unsigned arithmetic, passed such a
+  `cargo test` and was found by the fuzzer.
 
 ## Standards
 
