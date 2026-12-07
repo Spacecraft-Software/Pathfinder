@@ -102,16 +102,24 @@ pub struct Program {
     pub info: crate::opt::Info,
 }
 
-/// Compiles a tuned tree (`compile_tree`, then `OP_END`).
-pub fn compile(root: &Node) -> Program {
+/// Compiles a tuned tree (`compile_tree`, then `OP_END`), going on from
+/// the group lengths tuning measured.
+pub fn compile(root: &Node, lens: &crate::opt::Lens) -> Program {
     let mut caps = Vec::new();
     collect_captures(root, &mut caps);
     let mut backrefed = Vec::new();
     collect_backrefs(root, &mut backrefed);
+    backrefed.sort_unstable();
+    backrefed.dedup();
     let env = crate::opt::Env {
         caps: &caps,
         backrefed: &backrefed,
+        lens,
     };
+    // `set_optimize_info_from_tree` before `compile_tree`, as
+    // `onig_compile` runs them: the lengths a group keeps are those
+    // measured first ([`crate::opt::Lens`]).
+    let info = crate::opt::info(root, &env);
     let mut c = Compiler {
         ops: Vec::new(),
         repeats: Vec::new(),
@@ -130,7 +138,7 @@ pub fn compile(root: &Node) -> Program {
     Program {
         ops: c.ops,
         repeats: c.repeats,
-        info: crate::opt::info(root, &env),
+        info,
     }
 }
 
@@ -191,7 +199,7 @@ fn empty_repeat_nodes(
         Node::Capture { num, body } => {
             empty_repeat_nodes(body, empty, env, ern);
             if let Some(e) = empty
-                && env.backrefed.contains(num)
+                && env.is_backrefed(*num)
             {
                 ern.insert(*num, e);
             }

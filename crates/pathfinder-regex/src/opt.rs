@@ -12,6 +12,8 @@
 //! exact string and a map of first bytes included, measured by
 //! `tools/regex-retry-diff.py`.
 
+use std::cell::RefCell;
+
 use crate::ast::{Anchor, Class, Node};
 use crate::enc;
 
@@ -531,8 +533,62 @@ impl OptNode {
 pub struct Env<'a> {
     /// Each capture group's body, for a backreference's length.
     pub caps: &'a [Option<&'a Node>],
-    /// The groups a backreference names.
+    /// The groups a backreference names, sorted, each once.
     pub backrefed: &'a [usize],
+    /// Each group's lengths, once measured.
+    pub lens: &'a Lens,
+}
+
+impl Env<'_> {
+    /// Whether a backreference names group `num` (`backrefed_mem`).
+    pub fn is_backrefed(&self, num: usize) -> bool {
+        self.backrefed.binary_search(&num).is_ok()
+    }
+}
+
+/// Each capture group's least and greatest length in bytes, kept from the
+/// first time it is measured to the end of the compile, as Oniguruma keeps
+/// them on the group's node (`en->min_len` under `ND_ST_FIXED_MIN`,
+/// `en->max_len` under `ND_ST_FIXED_MAX`).
+///
+/// What is kept is what that first measure gave, a group then open
+/// counted as nothing (`MARK1`: 0 at least, infinite at most), so a
+/// length depends on which group was measured first: tuning's repeats,
+/// then the optimizer's backreferences, then compiling, in that order.
+/// Measured again each time, a pattern of 1 600 groups and 4 000
+/// backreferences took a second to compile where jq takes 20 ms (T-092).
+#[derive(Debug, Default)]
+pub struct Lens {
+    min: RefCell<Vec<Option<u32>>>,
+    max: RefCell<Vec<Option<u32>>>,
+}
+
+/// Group `num`'s length through `len`, from `kept` once measured; `open_len`
+/// while it is being measured (`MARK1`).
+fn kept_len(
+    num: usize,
+    body: &Node,
+    env: &Env<'_>,
+    open: &mut Vec<usize>,
+    len: fn(&Node, &Env<'_>, &mut Vec<usize>) -> u32,
+    kept: &RefCell<Vec<Option<u32>>>,
+    open_len: u32,
+) -> u32 {
+    if let Some(&Some(l)) = kept.borrow().get(num) {
+        return l;
+    }
+    if open.contains(&num) {
+        return open_len;
+    }
+    open.push(num);
+    let l = len(body, env, open);
+    open.pop();
+    let mut kept = kept.borrow_mut();
+    if kept.len() <= num {
+        kept.resize(num + 1, None);
+    }
+    kept[num] = Some(l);
+    l
 }
 
 /// `ONIGENC_MBC_MAXLEN_DIST` in UTF-8.
@@ -557,7 +613,7 @@ fn min_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
             }
             groups
                 .iter()
-                .map(|&g| group_len(g, env, open, min_len))
+                .map(|&g| group_len(g, env, open, min_len, &env.lens.min, 0))
                 .min()
                 .unwrap_or(0)
         }
@@ -574,16 +630,7 @@ fn min_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
                 0
             }
         }
-        Node::Capture { num, body } => {
-            if open.contains(num) {
-                0
-            } else {
-                open.push(*num);
-                let l = min_len(body, env, open);
-                open.pop();
-                l
-            }
-        }
+        Node::Capture { num, body } => kept_len(*num, body, env, open, min_len, &env.lens.min, 0),
         Node::Group(body) | Node::Atomic(body) => min_len(body, env, open),
         Node::IfElse { cond, then, els } => {
             let mut len = min_len(cond, env, open);
@@ -598,22 +645,19 @@ fn min_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
     }
 }
 
-/// A capture group's length through `len`, or the open group's default.
+/// Group `g`'s length, as a backreference to it measures it: through
+/// `len` on the group's body, kept in `kept`, `open_len` while the group
+/// is open.
 fn group_len(
     g: usize,
     env: &Env<'_>,
     open: &mut Vec<usize>,
     len: fn(&Node, &Env<'_>, &mut Vec<usize>) -> u32,
+    kept: &RefCell<Vec<Option<u32>>>,
+    open_len: u32,
 ) -> u32 {
     match env.caps.get(g).copied().flatten() {
-        Some(body) => len(
-            &Node::Capture {
-                num: g,
-                body: Box::new(body.clone()),
-            },
-            env,
-            open,
-        ),
+        Some(body) => kept_len(g, body, env, open, len, kept, open_len),
         None => 0,
     }
 }
@@ -642,7 +686,7 @@ fn max_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
             }
             groups
                 .iter()
-                .map(|&g| group_len(g, env, open, max_len))
+                .map(|&g| group_len(g, env, open, max_len, &env.lens.max, INFINITE))
                 .max()
                 .unwrap_or(0)
         }
@@ -658,14 +702,7 @@ fn max_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
             }
         }
         Node::Capture { num, body } => {
-            if open.contains(num) {
-                INFINITE
-            } else {
-                open.push(*num);
-                let l = max_len(body, env, open);
-                open.pop();
-                l
-            }
+            kept_len(*num, body, env, open, max_len, &env.lens.max, INFINITE)
         }
         Node::Group(body) | Node::Atomic(body) => max_len(body, env, open),
         Node::IfElse { cond, then, els } => {
@@ -827,7 +864,7 @@ fn optimize(n: &Node, env: &Env<'_>, mm: Mml) -> OptNode {
         Node::Atomic(body) | Node::Group(body) => opt = optimize(body, env, mm),
         Node::Capture { num, body } => {
             opt = optimize(body, env, mm);
-            if opt.anc.has(ANYCHAR_INF | ANYCHAR_INF_ML) && env.backrefed.contains(num) {
+            if opt.anc.has(ANYCHAR_INF | ANYCHAR_INF_ML) && env.is_backrefed(*num) {
                 opt.anc.remove(ANYCHAR_INF | ANYCHAR_INF_ML);
             }
         }
@@ -910,6 +947,57 @@ pub fn info(root: &Node, env: &Env<'_>) -> Info {
         }
     }
     info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Find, INFINITE};
+
+    /// The string a search looks for and how far into a match it lies, as
+    /// `ONIG_DEBUG_COMPILE` prints them for jq 1.8.1's Oniguruma.
+    fn info(pattern: &str) -> (Find, u32, u32) {
+        let parsed = crate::parse::parse(
+            pattern.as_bytes(),
+            crate::parse::Options {
+                ignorecase: false,
+                extend: false,
+                multiline: false,
+                singleline: true,
+            },
+        )
+        .expect("compiles");
+        let program = crate::compile::compile(&parsed.root, &parsed.lens);
+        (
+            program.info.find,
+            program.info.dist_min,
+            program.info.dist_max,
+        )
+    }
+
+    /// A group's length is the one first measured, another group then
+    /// open counting as nothing, and later backreferences to it see that
+    /// one (T-092). Measured afresh each time, the first was 85, the
+    /// second 3 and the third 6.
+    #[test]
+    fn a_group_keeps_its_first_measured_length() {
+        let exact = |b: &[u8]| Find::Exact(b.into());
+        assert_eq!(
+            info(&r"(\2\1?(\5\3%\7)e)".repeat(4)),
+            (exact(b"%"), 27, INFINITE)
+        );
+        assert_eq!(
+            info(
+                r"((((?:\2xy?\9{0,2}=|\2?\6+a)))%((\w(?:.{1,3}\9\5?|\4[ab]?\8\8)+)(?:xy*|(a\8\1\3){2}(\9a[ab]\5)e(\8*?)|(a\4{0,2})\5a))\w){0,2}.\6(a)\9{1,3}"
+            ),
+            (exact(b"a"), 2, INFINITE)
+        );
+        assert_eq!(
+            info(
+                r"(\6*?\8.\1\2)(b(\3){1,3})\9b%.{1,3}((?:=e{2}(?:\8(?:\1=*|\5{2})(a*?\4{1,3}\1\3)a(\3xy*?xy.)|(\8)%)ab|\3\3{1,3}(\7.(\1[ab]))?%|.((\7[ab]*?\2%=)(\4a\7[ab]+))[ab]))a\w{0,2}"
+            ),
+            (exact(b"b"), 4, INFINITE)
+        );
+    }
 }
 
 // Rust guideline compliant 2026-05-18

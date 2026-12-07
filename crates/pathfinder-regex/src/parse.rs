@@ -44,6 +44,8 @@ pub struct Parsed {
     pub groups: usize,
     /// Each group name and the groups it names, in definition order.
     pub names: Vec<(Vec<u8>, Vec<usize>)>,
+    /// The group lengths tuning measured, for the compiler to go on from.
+    pub lens: crate::opt::Lens,
 }
 
 /// Parses `pattern` (`onig_parse_tree`).
@@ -69,11 +71,12 @@ pub fn parse(pattern: &[u8], options: Options) -> Result<Parsed, Error> {
     let mut t = p.fetch_token()?;
     let root = p.prs_alts(&mut t, Term::Eot, false)?.0;
     let mut root = root;
-    crate::tune::tune(&mut root, p.groups)?;
+    let lens = crate::tune::tune(&mut root, p.groups)?;
     Ok(Parsed {
         root,
         groups: p.groups,
         names: p.names,
+        lens,
     })
 }
 

@@ -20,22 +20,27 @@ use crate::unicode;
 const LOOK_BEHIND_MAX_CHAR_LEN: u32 = 65535;
 
 /// Tunes the tree in place (`tune_tree`, in its order, so the first error
-/// is Oniguruma's).
-pub fn tune(root: &mut Node, groups: usize) -> Result<(), Error> {
+/// is Oniguruma's), and gives the group lengths it measured, which the
+/// optimizer and the compiler go on from ([`crate::opt::Lens`]).
+pub fn tune(root: &mut Node, groups: usize) -> Result<crate::opt::Lens, Error> {
     let caps = collect_captures(root);
     let mut backrefed = Vec::new();
     collect_backrefs(root, &mut backrefed);
+    backrefed.sort_unstable();
+    backrefed.dedup();
     // `check_backrefs`, over the whole tree before `tune_tree`.
     if backrefed.iter().any(|&g| g > groups) {
         return Err(Error::new(E::InvalidBackref));
     }
     reduce_string_list(root);
-    Tuner {
+    let tuner = Tuner {
         caps: RefCell::new(caps),
         backrefed,
         measuring: RefCell::new(Vec::new()),
-    }
-    .tune(root, false)
+        lens: crate::opt::Lens::default(),
+    };
+    tuner.tune(root, false)?;
+    Ok(tuner.lens)
 }
 
 /// `reduce_string_list`, over the whole tree before `tune_tree`: strings
@@ -100,10 +105,13 @@ struct Tuner {
     /// Each capture group's body as tuned so far, for a backreference's
     /// length: a group after the lookbehind is still untuned there.
     caps: RefCell<Vec<Option<Node>>>,
-    /// The groups some backreference names (`ND_IS_BACKREF`).
+    /// The groups some backreference names (`ND_IS_BACKREF`), sorted,
+    /// each once.
     backrefed: Vec<usize>,
     /// The groups whose length is being measured through a backreference.
     measuring: RefCell<Vec<usize>>,
+    /// Each group's byte lengths, once measured (`FIXED_MIN`).
+    lens: crate::opt::Lens,
 }
 
 fn collect_backrefs(n: &Node, out: &mut Vec<usize>) {
@@ -161,6 +169,7 @@ impl Tuner {
             &crate::opt::Env {
                 caps: &refs,
                 backrefed: &self.backrefed,
+                lens: &self.lens,
             },
         )
     }
@@ -508,7 +517,7 @@ fn allowed_in_look_behind(n: &Node, not: bool, used: &mut bool, backrefed: &[usi
             if not || !ok(body) {
                 return false;
             }
-            if backrefed.contains(num) {
+            if backrefed.binary_search(num).is_ok() {
                 *used = true;
             }
             true
