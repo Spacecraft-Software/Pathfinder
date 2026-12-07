@@ -155,11 +155,9 @@ impl<V: crate::ValT> Error<V> {
     /// Create an indexing error: `Cannot index number with string "a"`, the
     /// key's text shown when it is a string of fewer than 30 bytes.
     pub fn index(l: V, r: V) -> Self {
-        let msg = match r.jq_string() {
-            Some(k) if k.len() < 30 => {
-                alloc::format!("Cannot index {} with string \"{k}\"", l.jq_type())
-            }
-            _ => alloc::format!("Cannot index {} with {}", l.jq_type(), r.jq_type()),
+        let msg = match r.jq_string(30) {
+            Some(k) => alloc::format!("Cannot index {} with string \"{k}\"", l.jq_type()),
+            None => alloc::format!("Cannot index {} with {}", l.jq_type(), r.jq_type()),
         };
         Self::new(V::from(msg))
     }

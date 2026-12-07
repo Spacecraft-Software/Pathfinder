@@ -926,6 +926,14 @@ static PATCHED_STDERR_CASES: &[Case] = &[
     c("null", &["{\"a\": \"bbbbbbbbbbbbbb\"} - 1"]),
     c("null", &["\"a\\\"\\\\b\\nccccc\" - 1"]),
     c("null", &["(\"1\" * 10000000) - 1"]),
+    // A key shows in `Cannot index` when its text is under 30 bytes, and
+    // a longer one is not copied to learn that (the engine fuzzer: a 2 GB
+    // key took 4 GB, T-091).
+    c("0", &[".[\"a\" * 29]"]),
+    c("0", &[".[\"a\" * 30]"]),
+    c("0", &[".[\"é\" * 14]"]),
+    c("0", &[".[\"é\" * 15]"]),
+    c("0", &[".[\"1\" * 10000000]"]),
     // jq 1.8.1's `combinations`: `range` over every output of `n` at once,
     // and its input indexed by number (M24 fuzzing).
     c("null", &["-c", "[1, 2] | [combinations(1, 2)]"]),

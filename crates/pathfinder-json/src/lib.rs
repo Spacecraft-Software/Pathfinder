@@ -205,9 +205,15 @@ impl jaq_core::ValT for Val {
         }
     }
 
-    fn jq_string(&self) -> Option<String> {
+    fn jq_string(&self, max: usize) -> Option<String> {
         match self {
-            Self::BStr(b) | Self::TStr(b) => Some(String::from_utf8_lossy(b).into_owned()),
+            // The text is never shorter than the bytes (a byte that is not
+            // UTF-8 becomes three), so a string of `max` bytes or more is
+            // too long without being copied.
+            Self::BStr(b) | Self::TStr(b) if b.len() < max => {
+                let s = String::from_utf8_lossy(b);
+                (s.len() < max).then(|| s.into_owned())
+            }
             _ => None,
         }
     }
