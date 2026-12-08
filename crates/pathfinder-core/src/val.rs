@@ -122,8 +122,13 @@ pub trait ValT:
         None
     }
 
-    /// Pathfinder: a string's text, unescaped, for jq's error messages.
-    fn jq_string(&self) -> Option<alloc::string::String>;
+    /// Pathfinder: a string's text, unescaped, for jq's error messages,
+    /// when it is shorter than `max` bytes; `None` for a longer string or
+    /// another value.
+    ///
+    /// A longer string is never copied: the whole of a 2 GB key, copied to
+    /// learn its length, doubled what indexing with it took (T-091).
+    fn jq_string(&self, max: usize) -> Option<alloc::string::String>;
 
     /// Pathfinder: the value as jq's error messages show it, its type and
     /// its JSON text cut short: `array ([1,2,3,4,5,...)` (jq's

@@ -99,7 +99,7 @@ impl Regex {
             },
         )?;
         Ok(Self {
-            program: compile::compile(&parsed.root),
+            program: compile::compile(&parsed.root, &parsed.lens),
             groups: parsed.groups,
             names: parsed.names,
             search: exec::SearchOptions {

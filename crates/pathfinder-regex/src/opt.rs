@@ -12,6 +12,8 @@
 //! exact string and a map of first bytes included, measured by
 //! `tools/regex-retry-diff.py`.
 
+use std::cell::RefCell;
+
 use crate::ast::{Anchor, Class, Node};
 use crate::enc;
 
@@ -62,7 +64,55 @@ pub enum Find {
     /// `OPTIMIZE_STR_FAST`: an exact string.
     Exact(Box<[u8]>),
     /// `OPTIMIZE_MAP`: a set of first bytes.
-    Map(Box<[bool; 256]>),
+    Map(ByteSet),
+}
+
+/// A set of bytes (`UChar map[CHAR_MAP_SIZE]`), as bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ByteSet([u64; 4]);
+
+impl ByteSet {
+    /// Whether `b` is in the set.
+    pub const fn has(&self, b: u8) -> bool {
+        self.0[(b >> 6) as usize] & (1 << (b & 63)) != 0
+    }
+
+    fn insert(&mut self, b: u8) {
+        self.0[usize::from(b >> 6)] |= 1 << (b & 63);
+    }
+
+    /// The bytes in the set, in order.
+    fn bytes(self) -> impl Iterator<Item = u8> {
+        (0..=255u8).filter(move |&b| self.has(b))
+    }
+}
+
+/// The string the optimizer keeps, at most `OPT_EXACT_MAXLEN` bytes, held
+/// inline so that copying a node's information allocates nothing.
+#[derive(Clone, Copy, Debug, Default)]
+struct Exact {
+    len: u8,
+    buf: [u8; OPT_EXACT_MAXLEN],
+}
+
+impl std::ops::Deref for Exact {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.buf[..usize::from(self.len)]
+    }
+}
+
+impl Exact {
+    /// Appends `b`; the caller keeps the total within `OPT_EXACT_MAXLEN`.
+    fn extend_from_slice(&mut self, b: &[u8]) {
+        let at = usize::from(self.len);
+        self.buf[at..at + b.len()].copy_from_slice(b);
+        self.len += u8::try_from(b.len()).unwrap_or(0);
+    }
+
+    fn truncate(&mut self, n: usize) {
+        self.len = self.len.min(u8::try_from(n).unwrap_or(u8::MAX));
+    }
 }
 
 /// The search side of a compiled pattern (the `regex_t` fields
@@ -171,7 +221,7 @@ struct OptStr {
     mm: Mml,
     anc: Anc,
     reach_end: bool,
-    s: Vec<u8>,
+    s: Exact,
 }
 
 impl OptStr {
@@ -277,7 +327,10 @@ fn distance_value(mm: Mml) -> i32 {
     if mm.max == INFINITE {
         return 0;
     }
-    let d = mm.max - mm.min;
+    // `OnigLen` is unsigned: a position whose least is past its most (a
+    // backreference to a group that cannot match has an infinite least
+    // length) wraps, past the table, to 1.
+    let d = mm.max.wrapping_sub(mm.min);
     usize::try_from(d)
         .ok()
         .and_then(|d| DIST_VALS.get(d))
@@ -337,30 +390,19 @@ fn select_opt_exact(now: &mut OptStr, alt: &OptStr) {
 }
 
 /// `OptMap`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct OptMap {
     mm: Mml,
     anc: Anc,
     value: i32,
-    map: [bool; 256],
-}
-
-impl Default for OptMap {
-    fn default() -> Self {
-        Self {
-            mm: Mml::default(),
-            anc: Anc::default(),
-            value: 0,
-            map: [false; 256],
-        }
-    }
+    map: ByteSet,
 }
 
 impl OptMap {
     /// `add_char_opt_map`.
     fn add(&mut self, c: u8) {
-        if !self.map[usize::from(c)] {
-            self.map[usize::from(c)] = true;
+        if !self.map.has(c) {
+            self.map.insert(c);
             self.value += map_position_value(c);
         }
     }
@@ -372,13 +414,13 @@ impl OptMap {
             return;
         }
         if self.value == 0 {
-            *self = alt.clone();
+            *self = *alt;
             return;
         }
         let vn = Z / self.value;
         let va = Z / alt.value;
         if comp_distance_value(self.mm, alt.mm, vn, va) > 0 {
-            *self = alt.clone();
+            *self = *alt;
         }
     }
 
@@ -392,16 +434,10 @@ impl OptMap {
             return;
         }
         self.mm.alt_merge(add.mm);
-        let mut val = 0;
-        for i in 0..=255u8 {
-            if add.map[usize::from(i)] {
-                self.map[usize::from(i)] = true;
-            }
-            if self.map[usize::from(i)] {
-                val += map_position_value(i);
-            }
+        for (w, a) in self.map.0.iter_mut().zip(add.map.0) {
+            *w |= a;
         }
-        self.value = val;
+        self.value = self.map.bytes().map(map_position_value).sum();
         self.anc.alt_merge(add.anc);
     }
 }
@@ -497,8 +533,62 @@ impl OptNode {
 pub struct Env<'a> {
     /// Each capture group's body, for a backreference's length.
     pub caps: &'a [Option<&'a Node>],
-    /// The groups a backreference names.
+    /// The groups a backreference names, sorted, each once.
     pub backrefed: &'a [usize],
+    /// Each group's lengths, once measured.
+    pub lens: &'a Lens,
+}
+
+impl Env<'_> {
+    /// Whether a backreference names group `num` (`backrefed_mem`).
+    pub fn is_backrefed(&self, num: usize) -> bool {
+        self.backrefed.binary_search(&num).is_ok()
+    }
+}
+
+/// Each capture group's least and greatest length in bytes, kept from the
+/// first time it is measured to the end of the compile, as Oniguruma keeps
+/// them on the group's node (`en->min_len` under `ND_ST_FIXED_MIN`,
+/// `en->max_len` under `ND_ST_FIXED_MAX`).
+///
+/// What is kept is what that first measure gave, a group then open
+/// counted as nothing (`MARK1`: 0 at least, infinite at most), so a
+/// length depends on which group was measured first: tuning's repeats,
+/// then the optimizer's backreferences, then compiling, in that order.
+/// Measured again each time, a pattern of 1 600 groups and 4 000
+/// backreferences took a second to compile where jq takes 20 ms (T-092).
+#[derive(Debug, Default)]
+pub struct Lens {
+    min: RefCell<Vec<Option<u32>>>,
+    max: RefCell<Vec<Option<u32>>>,
+}
+
+/// Group `num`'s length through `len`, from `kept` once measured; `open_len`
+/// while it is being measured (`MARK1`).
+fn kept_len(
+    num: usize,
+    body: &Node,
+    env: &Env<'_>,
+    open: &mut Vec<usize>,
+    len: fn(&Node, &Env<'_>, &mut Vec<usize>) -> u32,
+    kept: &RefCell<Vec<Option<u32>>>,
+    open_len: u32,
+) -> u32 {
+    if let Some(&Some(l)) = kept.borrow().get(num) {
+        return l;
+    }
+    if open.contains(&num) {
+        return open_len;
+    }
+    open.push(num);
+    let l = len(body, env, open);
+    open.pop();
+    let mut kept = kept.borrow_mut();
+    if kept.len() <= num {
+        kept.resize(num + 1, None);
+    }
+    kept[num] = Some(l);
+    l
 }
 
 /// `ONIGENC_MBC_MAXLEN_DIST` in UTF-8.
@@ -523,7 +613,7 @@ fn min_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
             }
             groups
                 .iter()
-                .map(|&g| group_len(g, env, open, min_len))
+                .map(|&g| group_len(g, env, open, min_len, &env.lens.min, 0))
                 .min()
                 .unwrap_or(0)
         }
@@ -540,16 +630,7 @@ fn min_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
                 0
             }
         }
-        Node::Capture { num, body } => {
-            if open.contains(num) {
-                0
-            } else {
-                open.push(*num);
-                let l = min_len(body, env, open);
-                open.pop();
-                l
-            }
-        }
+        Node::Capture { num, body } => kept_len(*num, body, env, open, min_len, &env.lens.min, 0),
         Node::Group(body) | Node::Atomic(body) => min_len(body, env, open),
         Node::IfElse { cond, then, els } => {
             let mut len = min_len(cond, env, open);
@@ -564,22 +645,19 @@ fn min_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
     }
 }
 
-/// A capture group's length through `len`, or the open group's default.
+/// Group `g`'s length, as a backreference to it measures it: through
+/// `len` on the group's body, kept in `kept`, `open_len` while the group
+/// is open.
 fn group_len(
     g: usize,
     env: &Env<'_>,
     open: &mut Vec<usize>,
     len: fn(&Node, &Env<'_>, &mut Vec<usize>) -> u32,
+    kept: &RefCell<Vec<Option<u32>>>,
+    open_len: u32,
 ) -> u32 {
     match env.caps.get(g).copied().flatten() {
-        Some(body) => len(
-            &Node::Capture {
-                num: g,
-                body: Box::new(body.clone()),
-            },
-            env,
-            open,
-        ),
+        Some(body) => kept_len(g, body, env, open, len, kept, open_len),
         None => 0,
     }
 }
@@ -608,7 +686,7 @@ fn max_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
             }
             groups
                 .iter()
-                .map(|&g| group_len(g, env, open, max_len))
+                .map(|&g| group_len(g, env, open, max_len, &env.lens.max, INFINITE))
                 .max()
                 .unwrap_or(0)
         }
@@ -624,14 +702,7 @@ fn max_len(n: &Node, env: &Env<'_>, open: &mut Vec<usize>) -> u32 {
             }
         }
         Node::Capture { num, body } => {
-            if open.contains(num) {
-                INFINITE
-            } else {
-                open.push(*num);
-                let l = max_len(body, env, open);
-                open.pop();
-                l
-            }
+            kept_len(*num, body, env, open, max_len, &env.lens.max, INFINITE)
         }
         Node::Group(body) | Node::Atomic(body) => max_len(body, env, open),
         Node::IfElse { cond, then, els } => {
@@ -690,9 +761,13 @@ fn optimize(n: &Node, env: &Env<'_>, mm: Mml) -> OptNode {
             if class_is_wide(cc) {
                 opt.len = Mml::new(1, MBC_MAXLEN);
             } else {
-                for i in 0..=255u8 {
-                    if cc.bit(u32::from(i)) {
-                        opt.map.add(i);
+                // The class's bytes, by its set bits.
+                for (k, &word) in (0u8..).zip(cc.bits.iter()) {
+                    let mut w = word;
+                    while w != 0 {
+                        let bit = u8::try_from(w.trailing_zeros()).unwrap_or(0);
+                        opt.map.add(k * 64 + bit);
+                        w &= w - 1;
                     }
                 }
                 opt.len = Mml::new(1, 1);
@@ -789,7 +864,7 @@ fn optimize(n: &Node, env: &Env<'_>, mm: Mml) -> OptNode {
         Node::Atomic(body) | Node::Group(body) => opt = optimize(body, env, mm),
         Node::Capture { num, body } => {
             opt = optimize(body, env, mm);
-            if opt.anc.has(ANYCHAR_INF | ANYCHAR_INF_ML) && env.backrefed.contains(num) {
+            if opt.anc.has(ANYCHAR_INF | ANYCHAR_INF_ML) && env.is_backrefed(*num) {
                 opt.anc.remove(ANYCHAR_INF | ANYCHAR_INF_ML);
             }
         }
@@ -847,7 +922,7 @@ pub fn info(root: &Node, env: &Env<'_>) -> Info {
     };
     if use_map {
         // `set_optimize_map`.
-        info.find = Find::Map(Box::new(opt.map.map));
+        info.find = Find::Map(opt.map.map);
         info.dist_min = opt.map.mm.min;
         info.dist_max = opt.map.mm.max;
         if info.dist_min != INFINITE {
@@ -862,7 +937,7 @@ pub fn info(root: &Node, env: &Env<'_>) -> Info {
         if info.dist_min != INFINITE {
             info.threshold_len = distance_add(info.dist_min, byte_len(sb.s.len()));
         }
-        info.find = Find::Exact(sb.s.clone().into_boxed_slice());
+        info.find = Find::Exact(Box::from(&*sb.s));
         info.sub_anchor |= sb.anc.left & BEGIN_LINE;
         info.sub_anchor |= sb.anc.right & END_LINE;
     } else if opt.sb.s.is_empty() && opt.sm.s.is_empty() {
@@ -872,6 +947,57 @@ pub fn info(root: &Node, env: &Env<'_>) -> Info {
         }
     }
     info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Find, INFINITE};
+
+    /// The string a search looks for and how far into a match it lies, as
+    /// `ONIG_DEBUG_COMPILE` prints them for jq 1.8.1's Oniguruma.
+    fn info(pattern: &str) -> (Find, u32, u32) {
+        let parsed = crate::parse::parse(
+            pattern.as_bytes(),
+            crate::parse::Options {
+                ignorecase: false,
+                extend: false,
+                multiline: false,
+                singleline: true,
+            },
+        )
+        .expect("compiles");
+        let program = crate::compile::compile(&parsed.root, &parsed.lens);
+        (
+            program.info.find,
+            program.info.dist_min,
+            program.info.dist_max,
+        )
+    }
+
+    /// A group's length is the one first measured, another group then
+    /// open counting as nothing, and later backreferences to it see that
+    /// one (T-092). Measured afresh each time, the first was 85, the
+    /// second 3 and the third 6.
+    #[test]
+    fn a_group_keeps_its_first_measured_length() {
+        let exact = |b: &[u8]| Find::Exact(b.into());
+        assert_eq!(
+            info(&r"(\2\1?(\5\3%\7)e)".repeat(4)),
+            (exact(b"%"), 27, INFINITE)
+        );
+        assert_eq!(
+            info(
+                r"((((?:\2xy?\9{0,2}=|\2?\6+a)))%((\w(?:.{1,3}\9\5?|\4[ab]?\8\8)+)(?:xy*|(a\8\1\3){2}(\9a[ab]\5)e(\8*?)|(a\4{0,2})\5a))\w){0,2}.\6(a)\9{1,3}"
+            ),
+            (exact(b"a"), 2, INFINITE)
+        );
+        assert_eq!(
+            info(
+                r"(\6*?\8.\1\2)(b(\3){1,3})\9b%.{1,3}((?:=e{2}(?:\8(?:\1=*|\5{2})(a*?\4{1,3}\1\3)a(\3xy*?xy.)|(\8)%)ab|\3\3{1,3}(\7.(\1[ab]))?%|.((\7[ab]*?\2%=)(\4a\7[ab]+))[ab]))a\w{0,2}"
+            ),
+            (exact(b"b"), 4, INFINITE)
+        );
+    }
 }
 
 // Rust guideline compliant 2026-05-18

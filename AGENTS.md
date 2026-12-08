@@ -306,7 +306,14 @@ print. To keep the `jq` name untouched:
   strings are joined first (`reduce_string_list`); an empty iteration of a
   loop holding a group backreferenced from outside it is judged by that
   group's captures (`EMPTY_CHECK_END_MEMST`, groups 1 to 31, through
-  `set_parent_node_trav`'s chain, which stops at a list's second item). A
+  `set_parent_node_trav`'s chain, which stops at a list's second item); a
+  group's least and greatest length are kept from the first time they are
+  measured (`opt::Lens`, Oniguruma's `FIXED_MIN`/`FIXED_MAX`), a group then
+  open counting as nothing, so tuning, the optimizer and the compiler share
+  one `Lens`, and the optimizer runs before the compiler, as `onig_compile`
+  runs them (T-092: measured afresh, the distances of one pattern in ten
+  with nested backreferences were not Oniguruma's, and 4 000
+  backreferences took a second to compile). A
   change to any of these is measured with `tools/regex-retry-diff.py`,
   which builds the Oniguruma in jq's tarball and compares every search,
   captures included, at limits from 1 to 10 000 000; `--case` shows one,
@@ -541,9 +548,9 @@ env -u CFLAGS -u CXXFLAGS cargo fuzz run -s none syntax corpus/syntax seeds/synt
   explicitly for a profile at its default, so a `RUSTFLAGS` with
   `-C opt-level=…` (a host default some machines carry) makes `cargo test`
   wrap silently where CI's debug build panics. The canaries fail such a
-  build: drop `-C opt-level` from `RUSTFLAGS`, never the canary. T-084, a
-  wrap transcribed from C's unsigned arithmetic, passed such a
-  `cargo test` and was found by the fuzzer.
+  build: drop `-C opt-level` from `RUSTFLAGS`, never the canary. T-084 and
+  T-089, wraps transcribed from C's unsigned arithmetic, passed such a
+  `cargo test` and were found by the fuzzer.
 
 ## Standards
 
