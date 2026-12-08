@@ -399,7 +399,10 @@ print. To keep the `jq` name untouched:
   that is UTF-8 already.
 - **A path expression fails where jq's does**: a non-path filter in path
   mode yields a *lost* path (`Node::Lost`), which fails only when a later
-  step uses it. The messages start `Invalid`, which `jq.rs::wording` passes
+  step uses it. An assignment in path mode is jq's `_assign`: with no
+  path in its target it keeps `.` and its path; `|=`, `op=` and `//=` fail
+  at once, as `_modify`'s `[., []]` does (`filter::assign_paths`,
+  `filter::modify_paths`). The messages start `Invalid`, which `jq.rs::wording` passes
   through unchanged; keep it so.
 
 ## Conformance
