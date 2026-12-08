@@ -1073,6 +1073,23 @@ static PATCHED_STDERR_CASES: &[Case] = &[
     ),
     c("[0,1,2]", &["-c", "try (def x: reverse; x = 10) catch ."]),
     c("[1,2]", &["-c", "try del(reverse) catch ."]),
+    // An assignment in a path expression is jq's `_assign`, a `reduce` over
+    // the target's paths: with none, `.` keeps its path; an update is jq's
+    // `_modify`, which fails at element 0 of `[., []]` (found by the
+    // engine fuzzer: `0 | del(.[2]? = 1)` was an error, jq's is `null`).
+    c("0", &["-c", "del(.[2]? = 1), path(empty = (1, 2))"]),
+    c(
+        r#"{"x":{}}"#,
+        &["-c", "path(.x | (empty = 1) | .y), del(.x | (empty = 1))"],
+    ),
+    c("{}", &["-c", "(empty = 1) |= 2"]),
+    c("{}", &["-c", "try path(.a = 1) catch ."]),
+    c(r#"{"a":1}"#, &["-c", "try path(.a |= empty) catch ."]),
+    c("[1,2]", &["-c", "try path(.[] |= empty) catch ."]),
+    c("0", &["-c", "try path(empty |= 1) catch ."]),
+    c(r#"{"a":1}"#, &["-c", "try path(.a += 1) catch ."]),
+    c("{}", &["-c", "try path(.a //= 1) catch ."]),
+    c("{}", &["-c", "try path((.a |= 1) | .b) catch ."]),
     c(
         r#"{"a":[false,1,null,2]}"#,
         &["-c", "[path(.a[] // .b)], ((.a[] // .b) |= 7)"],

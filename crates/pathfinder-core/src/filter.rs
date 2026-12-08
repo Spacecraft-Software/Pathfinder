@@ -409,9 +409,53 @@ fn null<V: ValT>() -> V {
 /// Pathfinder: the body of jq's `_modify` over the paths `paths` of `v`.
 fn update_paths<'a, V: ValT + 'a>(
     paths: impl Iterator<Item = ValX<'a, (V, RcList<V>), V>>,
-    mut v: V,
+    v: V,
     f: &dyn Update<'a, V>,
 ) -> ValX<'a, V> {
+    use crate::path::{Opt, Part, Path};
+    use alloc::vec::Vec;
+    let (mut v, deleted) = update_paths_kept(paths, v, f)?;
+    if deleted.is_empty() {
+        return Ok(v);
+    }
+    // jq's `delpaths`: every index resolved before any is removed (so
+    // `.[-2,-1]` are the last two), the paths sorted, each once, the
+    // greatest deleted first, and the whole value gone (`null`) if one of
+    // them is the empty path.
+    let mut resolved = Vec::with_capacity(deleted.len());
+    for keys in deleted {
+        let keys: Vec<V> = keys.values().collect::<Result<_, _>>()?;
+        let mut at = Some(v.clone());
+        let keys: Vec<V> = keys
+            .into_iter()
+            .map(|k| {
+                let k = at.as_ref().and_then(|c| k.jq_del_index(c)).unwrap_or(k);
+                at = at.take().and_then(|c| c.index(&k).ok());
+                k
+            })
+            .collect();
+        resolved.push(keys);
+    }
+    resolved.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+    resolved.dedup();
+    for keys in resolved.into_iter().rev() {
+        if keys.is_empty() {
+            return Ok(null());
+        }
+        let parts = keys.into_iter().map(|k| (Part::Index(k), Opt::Essential));
+        v = Path(parts.collect()).update(v, |_| Box::new(core::iter::empty()))?;
+    }
+    Ok(v)
+}
+
+/// Pathfinder: jq's `_modify` up to its deletions: `v` with every path `f`
+/// yields a value for updated, and the paths it yields nothing for, each an
+/// array of keys, not yet deleted.
+fn update_paths_kept<'a, V: ValT + 'a>(
+    paths: impl Iterator<Item = ValX<'a, (V, RcList<V>), V>>,
+    mut v: V,
+    f: &dyn Update<'a, V>,
+) -> Result<(V, alloc::vec::Vec<V>), Exn<'a, V>> {
     use crate::path::{Opt, Part, Path};
     use alloc::vec::Vec;
     let mut deleted: Vec<V> = Vec::new();
@@ -446,37 +490,7 @@ fn update_paths<'a, V: ValT + 'a>(
             None => deleted.push(keys.into_iter().collect()),
         }
     }
-    if deleted.is_empty() {
-        return Ok(v);
-    }
-    // jq's `delpaths`: every index resolved before any is removed (so
-    // `.[-2,-1]` are the last two), the paths sorted, each once, the
-    // greatest deleted first, and the whole value gone (`null`) if one of
-    // them is the empty path.
-    let mut resolved = Vec::with_capacity(deleted.len());
-    for keys in deleted {
-        let keys: Vec<V> = keys.values().collect::<Result<_, _>>()?;
-        let mut at = Some(v.clone());
-        let keys: Vec<V> = keys
-            .into_iter()
-            .map(|k| {
-                let k = at.as_ref().and_then(|c| k.jq_del_index(c)).unwrap_or(k);
-                at = at.take().and_then(|c| c.index(&k).ok());
-                k
-            })
-            .collect();
-        resolved.push(keys);
-    }
-    resolved.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
-    resolved.dedup();
-    for keys in resolved.into_iter().rev() {
-        if keys.is_empty() {
-            return Ok(null());
-        }
-        let parts = keys.into_iter().map(|k| (Part::Index(k), Opt::Essential));
-        v = Path(parts.collect()).update(v, |_| Box::new(core::iter::empty()))?;
-    }
-    Ok(v)
+    Ok((v, deleted))
 }
 
 /// Pathfinder: whether `id` is a path by its form alone: `.`, steps on a
@@ -645,6 +659,48 @@ fn lost<'a, V: ValT + 'a>(ys: ValXs<'a, V>, at: V, p: RcList<V>) -> ValPathXs<'a
 fn lose<'a, D: DataT>(f: &Id, cv: Cvp<'a, D>) -> ValPathXs<'a, D::V<'a>> {
     let (at, p) = at_path(&cv.1);
     lost(f.run((cv.0, cv.1 .0)), at, p)
+}
+
+/// Pathfinder: `target = f` inside a path expression, as jq 1.8.1 runs
+/// `_assign`: for each output `$v` of `f`, `reduce path(target) as $p (.;
+/// setpath($p; $v))`. A target with no paths leaves `.` with its path
+/// (`0 | path(.[2]? = 1)` is `[]`, so `del` of it is `null`); a `setpath`
+/// is no path expression, so after one the path is lost (see `lost`).
+fn assign_paths<'a, D: DataT>(path: &'a Id, f: &'a Id, cv: Cvp<'a, D>) -> ValPathXs<'a, D::V<'a>> {
+    let (ctx, vp) = cv;
+    flat_map_then_with(
+        f.run((ctx.clone(), vp.0.clone())),
+        (ctx, vp),
+        move |y, (ctx, vp)| {
+            let input = (vp.0.clone(), RcList::default());
+            let mut paths = path.paths((ctx, input)).peekable();
+            if paths.peek().is_none() {
+                return box_once(Ok(vp));
+            }
+            let (at, p) = at_path(&vp);
+            let set = move |_| box_once(Ok(y.clone()));
+            lost(box_once(update_paths(paths, vp.0, &set)), at, p)
+        },
+    )
+}
+
+/// Pathfinder: `target |= f` (and `op=`, `//=`) inside a path expression.
+/// jq 1.8.1's `_modify` reduces over `[., []]`, an array built inside the
+/// path expression, then takes its element 0, which fails whatever the
+/// target: the error shows the updated value beside the paths still to be
+/// deleted (`[{"a":1},[]]`).
+fn modify_paths<'a, D: DataT>(
+    path: &'a Id,
+    ctx: Ctx<'a, D>,
+    v: D::V<'a>,
+    f: BoxUpdate<'a, D::V<'a>>,
+) -> ValPathXs<'a, D::V<'a>> {
+    let paths = path.paths((ctx, (v.clone(), RcList::default())));
+    box_once(update_paths_kept(paths, v, &f).and_then(|(v, deleted)| {
+        let deleted: D::V<'a> = deleted.into_iter().collect();
+        let pair: D::V<'a> = [v, deleted].into_iter().collect();
+        Err(Exn::from(Error::path_index(&pair, "0".into())))
+    }))
 }
 
 /// A filter which is implemented using function pointers.
@@ -841,8 +897,37 @@ impl Id {
                 let (at, p) = at_path(&y);
                 Ok(((-y.0)?, p.lose(at)))
             })),
-            Ast::Update(..) | Ast::Assign(..) => lose(self, cv),
-            Ast::UpdateMath(..) | Ast::UpdateAlt(..) => lose(self, cv),
+            Ast::Assign(path, f) => assign_paths(path, f, cv),
+            Ast::Update(path, f) => {
+                let (ctx, (v, _p)) = cv;
+                let c = ctx.clone();
+                modify_paths(path, ctx, v, Box::new(move |v| f.run((c.clone(), v))))
+            }
+            Ast::UpdateMath(path, op, f) => {
+                let (ctx, (v, _p)) = cv;
+                flat_map_then_with(
+                    f.run((ctx.clone(), v.clone())),
+                    (ctx, v),
+                    move |y, (ctx, v)| {
+                        let u =
+                            move |x: D::V<'a>| box_once(op.run(x, y.clone()).map_err(Exn::from));
+                        modify_paths(path, ctx, v, Box::new(u))
+                    },
+                )
+            }
+            Ast::UpdateAlt(path, f) => {
+                let (ctx, (v, _p)) = cv;
+                flat_map_then_with(
+                    f.run((ctx.clone(), v.clone())),
+                    (ctx, v),
+                    move |y, (ctx, v)| {
+                        let u = move |x: D::V<'a>| {
+                            box_once(Ok(if x.as_bool() { x } else { y.clone() }))
+                        };
+                        modify_paths(path, ctx, v, Box::new(u))
+                    },
+                )
+            }
             Ast::Id => box_once(Ok(cv.1)),
             // Pathfinder: `..` is `., (.[]? | ..)` in jq 1.8.1, so on a lost
             // path it yields the value, then fails at `.[]?`.
