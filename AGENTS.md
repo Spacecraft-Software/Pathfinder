@@ -256,7 +256,9 @@ print. To keep the `jq` name untouched:
   (`Path::explode`). So `[[1,2],[3,4]] | [.[0,1][0,1]]` is `[1,3,2,4]`,
   `[(input)[0,1]]` reads two inputs, and of two failing subscripts the last
   one's error is raised. jq's suite never checked the order; the engine
-  fuzzer found it (M24).
+  fuzzer found it (M24). A subscript's error is raised as it comes, before
+  the subscripts inside it run, so `.[empty][.b]` fails at `.b` (T-094):
+  build the combinations loop by loop, never only the complete ones.
 - **Arguments run in jq's order.** jq runs a C builtin's last argument in
   the outermost loop and a definition's first (`def f($a; $b)` is
   `a as $a | b as $b | …`). The engine's natives bind as C builtins do
