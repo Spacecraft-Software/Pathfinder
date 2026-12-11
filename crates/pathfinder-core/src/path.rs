@@ -57,10 +57,8 @@ impl<'a, U: Clone + 'a, E: Clone + 'a, T: Clone + IntoIterator<Item = Result<U, 
     pub(crate) fn explode(self) -> impl Iterator<Item = Result<Path<U>, E>> + 'a {
         Path(Vec::new())
             .combinations(self.0.into_iter().rev())
-            // The parts are still in loop order here, so the error that
-            // `transpose` finds first is the outermost subscript's.
             .map(|path| {
-                path.transpose().map(|mut path| {
+                path.map(|mut path| {
                     path.0.reverse();
                     path
                 })
@@ -69,19 +67,34 @@ impl<'a, U: Clone + 'a, E: Clone + 'a, T: Clone + IntoIterator<Item = Result<U, 
 }
 
 impl<'a, U: Clone + 'a> Path<U> {
-    fn combinations<I, F>(self, mut iter: I) -> BoxIter<'a, Self>
+    /// The paths that extend `self` by one index of each part, in loop
+    /// order (the outermost part first).
+    ///
+    /// Pathfinder: an error a subscript yields is raised at once, before
+    /// the subscripts inside it run, as jq's loop raises it: so
+    /// `.[empty][.b]` on an array fails at `.b` (T-094), where taking only
+    /// the full combinations found none and dropped the error.
+    fn combinations<I, F, E>(self, mut iter: I) -> BoxIter<'a, Result<Self, E>>
     where
         I: Iterator<Item = (Part<F>, Opt)> + Clone + 'a,
-        F: IntoIterator<Item = U> + Clone + 'a,
+        F: IntoIterator<Item = Result<U, E>> + Clone + 'a,
+        E: 'a,
     {
         if let Some((part, opt)) = iter.next() {
             let parts = part.into_iter();
-            flat_map_with(parts, (self, iter), move |part, (mut prev, iter)| {
-                prev.0.push((part, opt));
-                prev.combinations(iter)
-            })
+            flat_map_with(
+                parts,
+                (self, iter),
+                move |part, (mut prev, iter)| match part {
+                    Ok(part) => {
+                        prev.0.push((part, opt));
+                        prev.combinations(iter)
+                    }
+                    Err(e) => box_once(Err(e)),
+                },
+            )
         } else {
-            box_once(self)
+            box_once(Ok(self))
         }
     }
 }
@@ -199,24 +212,31 @@ impl<'a, V: ValT + 'a> Part<V> {
     }
 }
 
-impl<'a, U: Clone + 'a, F: IntoIterator<Item = U> + Clone + 'a> Part<F> {
-    fn into_iter(self) -> BoxIter<'a, Part<U>> {
+impl<'a, U: Clone + 'a, E: 'a, F: IntoIterator<Item = Result<U, E>> + Clone + 'a> Part<F> {
+    /// Every combination of the part's indices, the first bound outermost.
+    ///
+    /// Pathfinder: an error in the first bound is raised before the second
+    /// runs (`.[error("a"):empty]` fails), as in `Path::combinations`.
+    fn into_iter(self) -> BoxIter<'a, Result<Part<U>, E>> {
         use Part::{Index, Range};
         match self {
-            Index(i) => Box::new(i.into_iter().map(Index)),
-            Range(None, None) => box_once(Range(None, None)),
-            Range(Some(from), None) => {
-                Box::new(from.into_iter().map(|from| Range(Some(from), None)))
-            }
-            Range(None, Some(upto)) => {
-                Box::new(upto.into_iter().map(|upto| Range(None, Some(upto))))
-            }
+            Index(i) => Box::new(i.into_iter().map(|i| i.map(Index))),
+            Range(None, None) => box_once(Ok(Range(None, None))),
+            Range(Some(from), None) => Box::new(
+                from.into_iter()
+                    .map(|from| from.map(|from| Range(Some(from), None))),
+            ),
+            Range(None, Some(upto)) => Box::new(
+                upto.into_iter()
+                    .map(|upto| upto.map(|upto| Range(None, Some(upto)))),
+            ),
             Range(Some(from), Some(upto)) => {
-                Box::new(flat_map_with(from.into_iter(), upto, move |from, upto| {
-                    map_with(upto.into_iter(), from, move |upto, from| {
-                        Range(Some(from), Some(upto))
-                    })
-                }))
+                flat_map_with(from.into_iter(), upto, move |from, upto| match from {
+                    Ok(from) => map_with(upto.into_iter(), from, move |upto, from| {
+                        upto.map(|upto| Range(Some(from), Some(upto)))
+                    }),
+                    Err(e) => box_once(Err(e)),
+                })
             }
         }
     }
@@ -244,25 +264,6 @@ impl<T> Part<T> {
         match self {
             Index(i) => Index(f(i)),
             Range(from, upto) => Range(from.map(&mut f), upto.map(&mut f)),
-        }
-    }
-}
-
-impl<T, E> Path<Result<T, E>> {
-    fn transpose(self) -> Result<Path<T>, E> {
-        self.0
-            .into_iter()
-            .map(|(part, opt)| Ok((part.transpose()?, opt)))
-            .collect::<Result<_, _>>()
-            .map(Path)
-    }
-}
-
-impl<T, E> Part<Result<T, E>> {
-    fn transpose(self) -> Result<Part<T>, E> {
-        match self {
-            Self::Index(i) => Ok(Part::Index(i?)),
-            Self::Range(from, upto) => Ok(Part::Range(from.transpose()?, upto.transpose()?)),
         }
     }
 }

@@ -1090,6 +1090,36 @@ static PATCHED_STDERR_CASES: &[Case] = &[
     c(r#"{"a":1}"#, &["-c", "try path(.a += 1) catch ."]),
     c("{}", &["-c", "try path(.a //= 1) catch ."]),
     c("{}", &["-c", "try path((.a |= 1) | .b) catch ."]),
+    // A chain's subscripts run outside it, the last one outermost, and an
+    // error one of them raises is raised before the subscripts inside it
+    // run: `.[empty][.b]` fails at `.b` (found by the engine fuzzer, where
+    // Pathfinder yielded nothing). A slice's first bound is the outer one.
+    c(r#""s""#, &["-c", ".[empty][.b]"]),
+    c("[1,2]", &["-c", "try (.[empty][.b]) catch ."]),
+    c(
+        "[1,2]",
+        &["-c", "try ([.[empty][1][error(\"c\")]]) catch ."],
+    ),
+    c(
+        "[1,2]",
+        &["-c", "try ([.[(1,error(\"a\")):empty]]) catch ."],
+    ),
+    c("[1,2]", &["-c", "[.[empty:error(\"b\")]], [.[empty][1]]"]),
+    c(
+        "[1,2]",
+        &["-c", "try ([.[(0,1)][empty,error(\"b\")]]) catch ."],
+    ),
+    c("[1,2]", &["-c", "try (.[empty][.b] |= 1) catch ."]),
+    c("[1,2]", &["-c", "try del(.[empty][.b]) catch ."]),
+    c(r#"{"a":"s"}"#, &["-c", "try (.a[empty][.b]?) catch ."]),
+    // `paths(f)` is jq's `path(..|select(f))|select(length > 0)`: `f` runs
+    // on the input itself too.
+    c(r#""s""#, &["-c", "try [paths(error(\"x\"))] catch ."]),
+    c("[1,2]", &["-c", "try [paths(error)] catch ."]),
+    c(
+        r#"{"a":[1,{"b":null}]}"#,
+        &["-c", "[paths(type == \"null\")], [paths(.,.)]"],
+    ),
     c(
         r#"{"a":[false,1,null,2]}"#,
         &["-c", "[path(.a[] // .b)], ((.a[] // .b) |= 7)"],

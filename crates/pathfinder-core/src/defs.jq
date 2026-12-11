@@ -34,7 +34,9 @@ def until(cond; update): def rec: if cond then . else update | rec end; rec;
 
 # Paths
 def paths:    skip(1; path      (..));
-def paths(p): skip(1; _path_value(..)) | if .[1] | p then .[0] else empty end;
+# Pathfinder: jq 1.8.1's is `path(..|select(p))|select(length > 0)`, so `p`
+# runs on the input itself too, and its error there is raised (T-095).
+def paths(p): _path_value(..) | if .[1] | p then .[0] | if . == [] then empty else . end else empty end;
 # Pathfinder: jq's message for a path that is no array.
 def getpath($path): if $path < [] or $path >= {} then error("Path must be specified as an array") else reduce $path[] as $p (.; .[$p]) end;
 def setpath($path; $x): getpath($path) = $x;
