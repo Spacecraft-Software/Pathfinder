@@ -10,7 +10,7 @@
 (define-public pathfinder
   (package
     (name "pathfinder")
-    (version "0.2.1")
+    (version "1.8.1")
     (source (local-file "../." "pathfinder-checkout"
                         #:recursive? #t))
     (build-system cargo-build-system)
