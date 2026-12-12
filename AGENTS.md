@@ -33,6 +33,14 @@ Baseline is **jq 1.8.1**; jq's own suite passes 820/820 (`FLOOR`).
 reader (`jq::Position`): `null` before any input is read, then the file the
 reader has open, across several files too.
 
+**Pathfinder's version is the jq release it matches**: Pathfinder 1.8.1
+is jq 1.8.1's surface (the maintainer's rule since 2026-12-12; before it,
+0.1.0 and 0.2.0). The version is set in `crates/pathfinder/Cargo.toml`
+(and `Cargo.lock`), `packaging/default.nix`, `packaging/guix.scm`,
+`packaging/PKGBUILD` and the manual's `@set VERSION`; the tag is
+`v<version>`, signed. A new jq baseline moves the version with it. The
+engine crates keep their upstream jaq versions.
+
 ## Build, test, lint
 
 ```sh

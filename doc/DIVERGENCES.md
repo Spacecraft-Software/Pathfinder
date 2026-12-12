@@ -166,9 +166,9 @@ substitution and `todate`, and slower on these:
 
 - **`test` and `match` over many short strings** (1.53× and 1.04× jq):
   the engine compiles the pattern on every call, as jq does, and Oniguruma's
-  optimizer (T-087) made compiling dearer. PR #27 keeps compiled patterns
-  and makes compiling leaner (438 ms and 215 ms, both faster than jq); it
-  changes the engine, so it waits for its own 24 h fuzz run and 0.2.1.
+  optimizer (T-087) made compiling dearer. 1.8.1 keeps compiled patterns
+  and makes compiling leaner (PR #27, T-088: 438 ms and 215 ms measured on
+  its branch, both faster than jq); the table above is 0.2.0's.
 - **Reading 30 MB of JSON lines** (1.22×). An A/B run on the same session
   measured 0.2.0 and October's build alike (917 ms both); jq's figure
   moves between sessions on this host (816 ms on 2026-10-31).
