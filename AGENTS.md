@@ -38,8 +38,13 @@ is jq 1.8.1's surface (the maintainer's rule since 2026-12-12; before it,
 0.1.0 and 0.2.0). The version is set in `crates/pathfinder/Cargo.toml`
 (and `Cargo.lock`), `packaging/default.nix`, `packaging/guix.scm`,
 `packaging/PKGBUILD` and the manual's `@set VERSION`; the tag is
-`v<version>`, signed. A new jq baseline moves the version with it. The
-engine crates keep their upstream jaq versions.
+`v<version>`, signed. A release while jq's version stays the same adds a
+counter after it (the maintainer's choice, 2026-12-12): Pathfinder
+1.8.1.1, 1.8.1.2, … in the tag, the three packages and the manual, and
+`1.8.1+1`, `1.8.1+2`, … in `Cargo.toml`, since Cargo takes three numbers
+and a build suffix (`--version` reports that form). A new jq baseline
+moves the version with it and drops the counter: jq 1.8.2 makes Pathfinder
+1.8.2. The engine crates keep their upstream jaq versions.
 
 ## Build, test, lint
 
