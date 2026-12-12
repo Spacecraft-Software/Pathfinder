@@ -9,8 +9,8 @@
 @syncodeindex vr cp
 @c %**end of header
 
-@set VERSION 0.2.0
-@set UPDATED 2026-10-31
+@set VERSION 0.2.1
+@set UPDATED 2026-12-12
 @set JQBASE 1.8.1
 
 @copying
