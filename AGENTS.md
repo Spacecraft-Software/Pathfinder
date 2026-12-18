@@ -1,7 +1,7 @@
 # AGENTS.md — Pathfinder
 
 Project-specific invariants for AI coding agents. General Rust and CLI rules come
-from the Spacecraft Software skills (listed in [`CLAUDE.md`](CLAUDE.md)); this
+from the Spacecraft Software skills (listed under "Claude Code" at the end of this file); this
 file is only what is true *here*.
 
 ## What this is
@@ -593,3 +593,19 @@ Software Foundation's notice), fdlibm's functions and constants keep Sun's
 notice (`SunPro`), and Pathfinder's own text is `GPL-3.0-or-later OR MIT`.
 Commits to a Spacecraft Software remote must be signed
 and show "Verified" (§6.3).
+
+## Claude Code
+
+Only Claude Code acts on this section; other harnesses can skip it.
+
+### Skills that govern this project
+
+- `spacecraft-steelbore-standard` — supreme authority.
+- `microsoft-rust-guidelines` — **mandatory before any `.rs`** edit.
+- `spacecraft-rust-guidelines` — concurrency/performance doctrine.
+- `spacecraft-cli-preference` / `spacecraft-cli-shell` — before running or
+  suggesting any shell command. Note that this project is *about* the `jq` row
+  in that skill's mapping table.
+- `spacecraft-missing-pkg` — real jq is fetched ephemerally with `nix build`,
+  never installed.
+- `spacecraft-texinfo-document` — when writing `doc/*.texi`.

@@ -274,7 +274,7 @@ fn manifest() -> Object {
         .str("schema_command", "pathfinder --schema")
         .strs(
             "context_files",
-            &["AGENTS.md", "CLAUDE.md", "SKILL.md", "CONTRIBUTING.md"],
+            &["AGENTS.md", "SKILL.md", "CONTRIBUTING.md"],
         )
 }
 
