@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 version = 1
 
-# Agent context files. Annotated here rather than carrying an inline header:
-# both are read verbatim by coding agents, and a licence comment at the top is
+# Agent context file. Annotated here rather than carrying an inline header:
+# it is read verbatim by coding agents, and a licence comment at the top is
 # noise in that context (Standard §5.7).
 [[annotations]]
-path = ["AGENTS.md", "CLAUDE.md"]
+path = ["AGENTS.md"]
 SPDX-FileCopyrightText = "2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
